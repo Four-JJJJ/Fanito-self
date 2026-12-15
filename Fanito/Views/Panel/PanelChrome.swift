@@ -1,159 +1,107 @@
 import AppKit
-import SwiftUI
+import Combine
 
-/// 面板头部一行：左边图标和名字，右边版本号；Sparkle 查到新版本时写「有新版本」，点了走更新
-struct PanelHeader: View {
-    @EnvironmentObject private var updates: UpdateController
-    @Environment(\.dismiss) private var dismiss
+final class PanelHeader: NSView {
+    override var isFlipped: Bool { true }
+    private lazy var version = PanelButton(symbol: "chevron.right", size: 9, radius: 11) { [weak self] in
+        (self?.window as? FanitoPanel)?.dismiss()
+        self?.updates.checkForUpdates()
+    }
+    private let updates: UpdateController
 
-    var body: some View {
-        // 图标四周自带约 2pt 透明边，间距 4 看上去约 6pt
-        HStack(spacing: 4) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 22, height: 22)
-            Text("Fanito")
-                .font(.system(size: 13, weight: .semibold))
-                .fixedSize()
-            Spacer(minLength: 12)
-            versionButton
-        }
-        .padding(.top, 14)
+    init(updates: UpdateController) {
+        self.updates = updates
+        super.init(frame: NSRect(x: 16, y: 0, width: 368, height: 60.5))
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.frame = NSRect(x: 0, y: 14, width: 22, height: 22)
+        let name = NSTextField(labelWithString: "Fanito")
+        name.font = .fanito(ofSize: 13, weight: .semibold)
+        name.textColor = FanitoPalette.foreground
+        name.sizeToFit()
+        name.setFrameOrigin(NSPoint(x: 24, y: 25 - name.frame.height / 2))
+        version.plain = true
+        version.font = .fanito(ofSize: 12)
+        version.imagePosition = .imageTrailing
+        addSubview(icon)
+        addSubview(name)
+        addSubview(version)
     }
 
-    private var versionButton: some View {
-        Button {
-            dismiss()
-            updates.checkForUpdates()
-        } label: {
-            HStack(spacing: 3) {
-                if let available = updates.availableVersion {
-                    Text(FanitoLocalization.format("New version %@", available))
-                        .foregroundStyle(FanitoPalette.green)
-                } else {
-                    Text("v\(Self.version)")
-                        .foregroundStyle(FanitoPalette.foregroundSecondary)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(FanitoPalette.foregroundTertiary)
-            }
-            .font(.system(size: 12))
-            .lineLimit(1)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        // Sparkle 正在检查或正显示更新窗口时点了也不会响应，先置灰
-        .disabled(!updates.canCheckForUpdates)
-        .opacity(updates.canCheckForUpdates ? 1 : 0.5)
-        .fanitoHoverHighlight(in: Capsule(), isEnabled: updates.canCheckForUpdates, outset: 4)
-        .fanitoPointingHand(updates.canCheckForUpdates)
-        .help(FanitoLocalization.string(updates.availableVersion == nil ? "Check for Updates…" : "Install the new version"))
+    required init?(coder: NSCoder) { nil }
+
+    func refresh() {
+        let available = updates.availableVersion
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        version.title = available.map { FanitoLocalization.format("New version %@", $0) } ?? "v\(current)"
+        version.contentTintColor = available == nil ? FanitoPalette.foregroundSecondary : .controlAccentColor
+        version.isEnabled = updates.canCheckForUpdates
+        version.toolTip = FanitoLocalization.string(available == nil ? "Check for Updates…" : "Install the new version")
+        version.setAccessibilityLabel(version.title)
+        let width = min(260, ceil((version.title as NSString).size(withAttributes: [.font: version.font!]).width) + 22)
+        version.frame = NSRect(x: bounds.width + 4 - width, y: 14, width: width, height: 22)
     }
 
-    private static var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    override func draw(_ dirtyRect: NSRect) {
+        FanitoPalette.line.setFill()
+        NSRect(x: 0, y: 48, width: bounds.width, height: 0.5).fill()
     }
 }
 
-/// 面板分区之间的细线
-struct PanelDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(FanitoPalette.line)
-            .frame(height: 0.5)
-            .padding(.vertical, 12)
-    }
-}
+final class PanelFooter: NSView {
+    override var isFlipped: Bool { true }
+    private let uptime = NSTextField(labelWithString: "")
+    private let settings: PanelButton
+    private let quit = PanelButton(symbol: "power", radius: 14) { NSApp.terminate(nil) }
+    private var timer: AnyCancellable?
 
-/// 底栏：开机运行时间 + 设置、退出
-struct PanelFooter: View {
-    let visibility: PanelVisibilityState
-    var onOpenSettings: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        HStack(spacing: 8) {
-            UptimeLabel(visibility: visibility)
-            Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                footerButton("gearshape", title: "Settings", shortcut: "⌘,") {
-                    dismiss()
-                    onOpenSettings()
-                }
-                .keyboardShortcut(",", modifiers: .command)
-                footerButton("power", title: "Quit", shortcut: "⌘Q") {
-                    NSApp.terminate(nil)
-                }
-            }
+    init(openSettings: @escaping () -> Void) {
+        settings = PanelButton(symbol: "gearshape", radius: 14, action: openSettings)
+        super.init(frame: NSRect(x: 16, y: 0, width: 368, height: 50))
+        uptime.frame = NSRect(x: -2, y: 16, width: 302, height: 17)
+        addSubview(uptime)
+        for (button, x) in [(settings, 306), (quit, 340)] {
+            button.pressScale = 0.94
+            button.frame = NSRect(x: x, y: 10, width: 28, height: 28)
+            button.contentTintColor = FanitoPalette.foregroundSecondary
+            addSubview(button)
         }
-        .padding(.top, 10)
-        .padding(.bottom, 12)
     }
 
-    private func footerButton(
-        _ symbol: String,
-        title: String,
-        shortcut: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(FanitoPalette.foregroundSecondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Circle())
+    required init?(coder: NSCoder) { nil }
+
+    func refresh(active: Bool) {
+        guard active else { timer = nil; return }
+        for (button, key, shortcut) in [(settings, "Settings", "⌘,"), (quit, "Quit", "⌘Q")] {
+            let title = FanitoLocalization.string(key)
+            button.setAccessibilityLabel(title)
+            button.toolTip = "\(title) \(shortcut)"
         }
-        .buttonStyle(FanitoPressButtonStyle(scale: 0.94))
-        .fanitoFrostedButton(in: Circle())
-        .help("\(FanitoLocalization.string(title)) \(shortcut)")
-        .accessibilityLabel(FanitoLocalization.string(title))
-    }
-}
-
-/// 开机运行时间：「已运行 X 天 X 小时 X 分钟 X 秒」，每秒走一次；不满一天不写天，不满一小时不写小时。
-/// 数字加粗、大一号（12pt，其余 11pt）、用主色，其余用次要色；面板关着时停走
-private struct UptimeLabel: View {
-    @ObservedObject var visibility: PanelVisibilityState
-
-    var body: some View {
-        Group {
-            if visibility.isPanelVisible {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in uptime }
-            } else {
-                uptime
-            }
+        uptime.toolTip = FanitoLocalization.string("Time since this Mac last started.")
+        updateUptime()
+        if timer == nil {
+            timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+                .sink { [weak self] _ in self?.updateUptime() }
         }
-        .help(FanitoLocalization.string("Time since this Mac last started."))
     }
 
-    private var uptime: some View {
-        Text(Self.text(uptime: ProcessInfo.processInfo.systemUptime))
-            .lineLimit(1)
-    }
-
-    private static func text(uptime: TimeInterval) -> AttributedString {
-        let total = Int(max(0, uptime))
-        let days = total / 86_400, hours = total % 86_400 / 3_600, minutes = total % 3_600 / 60, seconds = total % 60
+    private func updateUptime() {
+        let total = Int(ProcessInfo.processInfo.systemUptime)
+        let days = total / 86_400, hours = total % 86_400 / 3_600
         var parts: [(Int, String)] = []
         if days > 0 { parts.append((days, "d")) }
         if days > 0 || hours > 0 { parts.append((hours, "h")) }
-        parts += [(minutes, "min"), (seconds, "s")]
+        parts += [(total % 3_600 / 60, "min"), (total % 60, "s")]
 
-        var result = label(FanitoLocalization.string("Up"))
+        let label: [NSAttributedString.Key: Any] = [.font: NSFont.fanito(ofSize: 11),
+                                                  .foregroundColor: FanitoPalette.foregroundSecondary]
+        let number: [NSAttributedString.Key: Any] = [.font: NSFont.fanitoDigits(ofSize: 12, weight: .bold),
+                                                   .foregroundColor: FanitoPalette.foreground]
+        let text = NSMutableAttributedString(string: FanitoLocalization.string("Up"), attributes: label)
         for (value, unit) in parts {
-            var number = AttributedString(" \(value)")
-            number.font = .system(size: 12, weight: .bold).monospacedDigit()
-            number.foregroundColor = FanitoPalette.foreground
-            result += number + label(" " + FanitoLocalization.string(unit))
+            text.append(NSAttributedString(string: " \(value)", attributes: number))
+            text.append(NSAttributedString(string: " " + FanitoLocalization.string(unit), attributes: label))
         }
-        return result
-    }
-
-    private static func label(_ string: String) -> AttributedString {
-        var text = AttributedString(string)
-        text.font = .system(size: 11)
-        text.foregroundColor = FanitoPalette.foregroundSecondary
-        return text
+        uptime.attributedStringValue = text
     }
 }

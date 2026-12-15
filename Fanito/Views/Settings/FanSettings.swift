@@ -1,109 +1,179 @@
 import AppKit
-import SwiftUI
 
-/// 设置里的「风扇」页：控制服务、预设、温度曲线、交还 macOS。
-struct FanSettings: View {
-    @EnvironmentObject private var fanController: FanController
-    @State private var editingID: CoolingPresetID = .fallback
-    @State private var renaming: FanPreset?
-    @State private var renameText = ""
-    @State private var renameProblem: String?
-    @State private var deleting: FanPreset?
+/// 设置里的「风扇」页。实时读数和输入中的控制点保留原视图。
+final class FanSettings: SettingsPage {
+    private var editingID: CoolingPresetID = .fallback
+    private var editor: FanCurveSection?
+    private var tiles: FanPresetSection?
+    private var displayed: PageState?
 
-    /// 正在编辑的预设；被删除后退回均衡。
-    private var resolvedID: CoolingPresetID {
-        fanController.presets.contains { $0.id == editingID } ? editingID : .fallback
+    private struct PageState: Equatable {
+        var service: FanController.ServiceState
+        var error: String?
+        var presetIDs: [CoolingPresetID]
+        var presetTitles: [String]
+        var running: FanController.Mode
+        var editing: CoolingPresetID
+        var sensor: FanCurveSensor
+        var sources: [String]
+        var alertCelsius: Double?
+        var duration: AutomaticRestoreDuration
+        var launch: FanLaunchBehavior
     }
 
-    var body: some View {
-        let actions = FanPresetActions(rename: beginRename, delete: { deleting = $0 })
-        FanitoSettingsForm {
-            // 控制服务没装好时固定在页首；装好后不占位，只在下发出错时显示报错
-            if fanController.serviceState != .ready {
-                FanServiceNotice()
-            } else if let error = fanController.lastError {
-                FanitoFormSection(title: FanitoLocalization.string("Control service")) {
-                    FanControlErrorRow(message: error)
-                }
-            }
-            FanPresetSection(editingID: Binding(get: { resolvedID }, set: { editingID = $0 }), actions: actions)
-            FanCurveSection(presetID: resolvedID, actions: actions)
+    override func didShow() {
+        fanController.refreshServiceStatus()
+        if let running = fanController.presets.first(where: \.isRunning) {
+            editingID = running.id
+        }
+    }
 
-            FanitoFormSection(title: FanitoLocalization.string("Hand back to macOS")) {
-                FanitoSideRow(control: {
-                    FanitoMenuPicker(
-                        title: FanitoLocalization.string("Keep manual mode for"),
-                        selection: $fanController.automaticRestoreDuration,
-                        options: AutomaticRestoreDuration.allCases.map { ($0, $0.title) }
-                    )
-                }, label: {
-                    FanitoSettingsRowLabel(
-                        title: FanitoLocalization.string("Keep manual mode for"),
-                        detail: FanitoLocalization.string("When time is up, fans go back to macOS control")
-                    )
-                })
-                FanitoSideRow(FanitoLocalization.string("When Fanito launches")) {
-                    FanitoMenuPicker(
-                        title: FanitoLocalization.string("When Fanito launches"),
-                        selection: $fanController.launchBehavior,
-                        options: FanLaunchBehavior.allCases.map { ($0, $0.title) }
-                    )
-                }
-            } footer: {
-                Text(FanitoLocalization.string(
-                    "When Fanito quits, the Mac sleeps or a write fails, fans go back to macOS immediately."
+    override func refresh() {
+        let presets = fanController.presets
+        if !presets.contains(where: { $0.id == editingID }) { editingID = .fallback }
+        let sensor = fanController.curve(for: editingID).sensor
+        let reading = fanController.temperatureReading
+        let sources = FanCurveSensor.selectable(reading: reading, current: sensor).map { source in
+            if let reading, !source.hasReading(in: reading) {
+                return (source, FanitoLocalization.format("%@ (no reading)", source.title))
+            }
+            return (source, source.title)
+        }
+        let alerts = UserDefaults.standard.bool(forKey: PreferenceKey.notificationAlerts)
+        let threshold = UserDefaults.standard.double(forKey: PreferenceKey.temperatureAlertThreshold)
+        let alertCelsius = alerts && (sensor == .cpu || sensor == .maxChip) ? (threshold == 0 ? 80 : threshold) : nil
+        let state = PageState(
+            service: fanController.serviceState, error: fanController.lastError,
+            presetIDs: presets.map(\.id), presetTitles: presets.map(\.title), running: fanController.activeMode,
+            editing: editingID, sensor: sensor,
+            sources: sources.map { $0.1 }, alertCelsius: editor?.isEditingValue == true ? displayed?.alertCelsius : alertCelsius,
+            duration: fanController.automaticRestoreDuration, launch: fanController.launchBehavior
+        )
+        if displayed != state {
+            // 服务提示会改变画布位置，拖动时先保留坐标系，松开后再排版。
+            if let editor, displayed?.editing == editingID, editor.isDragging {
+                editor.afterDrag = { [weak self] in self?.refresh() }
+                editor.refresh()
+                return
+            }
+            let editor: FanCurveSection
+            if let existing = self.editor, displayed?.editing == editingID, displayed?.alertCelsius == state.alertCelsius {
+                // 传感器临时缺失只改变来源菜单，不能让未输完的转速失焦并提前下发。
+                if displayed?.sources != state.sources || displayed?.sensor != sensor { existing.updateSources(sources) }
+                editor = existing
+            } else {
+                let selected = displayed?.editing == editingID ? self.editor?.selectedPointID : nil
+                editor = FanCurveSection(
+                    controller: fanController, presetID: editingID, selected: selected,
+                    sources: sources, alertCelsius: state.alertCelsius, menu: presetMenu(for: editingID)
+                )
+                self.editor = editor
+            }
+            displayed = state
+            let tiles = FanPresetSection(presets: presets, editing: editingID, page: self)
+            self.tiles = tiles
+            var sections: [NSView] = []
+            if state.service != .ready {
+                sections.append(FanServiceNotice(controller: fanController))
+            } else if let error = state.error {
+                sections.append(FanitoFormSection(
+                    title: FanitoLocalization.string("Control service"),
+                    rows: [FanControlErrorRow(message: error, controller: fanController)]
                 ))
             }
+            sections += [tiles, editor.section, handBackSection()]
+            setSections(sections)
         }
-        .task { fanController.refreshServiceStatus() }
-        // 从系统设置回来时重新检查
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            fanController.refreshServiceStatus()
+        tiles?.update(presets)
+        editor?.refresh()
+    }
+
+    private func handBackSection() -> NSView {
+        let duration = FanitoLocalization.string("Keep manual mode for")
+        let launch = FanitoLocalization.string("When Fanito launches")
+        let durationPicker = FanitoMenuPicker(
+            title: duration, selection: fanController.automaticRestoreDuration,
+            options: AutomaticRestoreDuration.allCases.map { ($0, $0.title) }
+        ) { [weak self] in self?.fanController.automaticRestoreDuration = $0 }
+        let launchPicker = FanitoMenuPicker(
+            title: launch, selection: fanController.launchBehavior,
+            options: FanLaunchBehavior.allCases.map { ($0, $0.title) }
+        ) { [weak self] in self?.fanController.launchBehavior = $0 }
+        return FanitoFormSection(
+            title: FanitoLocalization.string("Hand back to macOS"),
+            rows: [
+                FanitoSideRow(duration,
+                              detail: FanitoLocalization.string("When time is up, fans go back to macOS control"),
+                              control: durationPicker),
+                FanitoSideRow(launch, control: launchPicker)
+            ],
+            footer: FanitoLocalization.string(
+                "When Fanito quits, the Mac sleeps or a write fails, fans go back to macOS immediately."
+            )
+        )
+    }
+
+    func editPreset(_ id: CoolingPresetID?) {
+        window?.makeFirstResponder(nil)
+        guard let next = id ?? fanController.createPreset() else { return }
+        editingID = next
+        refresh()
+    }
+
+    func presetMenu(for id: CoolingPresetID) -> NSMenu? {
+        guard !id.isBuiltIn else { return nil }
+        let menu = NSMenu()
+        for (title, action) in [("Rename…", #selector(renamePreset)), ("Delete…", #selector(deletePreset))] {
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            let item = menu.addItem(withTitle: FanitoLocalization.string(title), action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = id.token
         }
-        .onAppear {
-            // 默认编辑正在运行的预设
-            if let running = fanController.presets.first(where: \.isRunning) { editingID = running.id }
-        }
-        .alert(
-            FanitoLocalization.string("Rename preset"),
-            isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
-            presenting: renaming
-        ) { preset in
-            TextField(FanitoLocalization.string("Name"), text: $renameText)
-            Button(FanitoLocalization.string("Rename")) { commitRename(preset) }
-            Button(FanitoLocalization.string("Cancel"), role: .cancel) {}
-        } message: { _ in
-            if let renameProblem { Text(renameProblem) }
-        }
-        .confirmationDialog(
-            FanitoLocalization.format("Delete “%@”?", deleting?.title ?? ""),
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible,
-            presenting: deleting
-        ) { preset in
-            Button(FanitoLocalization.string("Delete"), role: .destructive) { fanController.deletePreset(preset.id) }
-            Button(FanitoLocalization.string("Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(FanitoLocalization.string("The preset and its curve will be removed."))
+        return menu
+    }
+
+    private func preset(for sender: NSMenuItem) -> FanPreset? {
+        guard let token = sender.representedObject as? String else { return nil }
+        return fanController.presets.first { $0.id.token == token }
+    }
+
+    @objc private func renamePreset(_ sender: NSMenuItem) {
+        guard let preset = preset(for: sender) else { return }
+        rename(preset, name: preset.title)
+    }
+
+    private func rename(_ preset: FanPreset, name: String, problem: String? = nil) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = FanitoLocalization.string("Rename preset")
+        alert.informativeText = problem ?? ""
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.font = .fanito(ofSize: NSFont.systemFontSize, weight: .regular)
+        field.placeholderString = FanitoLocalization.string("Name")
+        field.stringValue = name
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: FanitoLocalization.string("Rename"))
+        alert.addButton(withTitle: FanitoLocalization.string("Cancel")).keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn,
+                  let problem = fanController.renamePreset(preset.id, to: field.stringValue) else { return }
+            DispatchQueue.main.async {
+                self.rename(preset, name: field.stringValue, problem: problem.message)
+            }
         }
     }
 
-    private func beginRename(_ preset: FanPreset) {
-        renameText = preset.title
-        renameProblem = nil
-        renaming = preset
+    @objc private func deletePreset(_ sender: NSMenuItem) {
+        guard let window, let preset = preset(for: sender) else { return }
+        let alert = NSAlert()
+        alert.messageText = FanitoLocalization.format("Delete “%@”?", preset.title)
+        alert.informativeText = FanitoLocalization.string("The preset and its curve will be removed.")
+        alert.addButton(withTitle: FanitoLocalization.string("Cancel")).keyEquivalent = "\u{1b}"
+        let delete = alert.addButton(withTitle: FanitoLocalization.string("Delete"))
+        delete.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertSecondButtonReturn { self?.fanController.deletePreset(preset.id) }
+        }
     }
-
-    private func commitRename(_ preset: FanPreset) {
-        guard let problem = fanController.renamePreset(preset.id, to: renameText) else { return }
-        // 名字不合规：带着原因重新弹出
-        renameProblem = problem.message
-        DispatchQueue.main.async { renaming = preset }
-    }
-}
-
-/// 自定义预设的重命名、删除：小卡右键菜单和编辑卡的「…」菜单共用。
-struct FanPresetActions {
-    let rename: (FanPreset) -> Void
-    let delete: (FanPreset) -> Void
 }

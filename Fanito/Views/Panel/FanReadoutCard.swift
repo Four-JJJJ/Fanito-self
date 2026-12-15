@@ -1,109 +1,156 @@
-import SwiftUI
+import AppKit
+import QuartzCore
 
-/// 一台风扇的读数：旋转图标、转速、进度条（白线标在当前转速处）、最低 / 目标 / 最高
-struct FanReadoutCard: View {
-    let name: String
-    let rpm: Double
-    let minimumRPM: Double?
-    let maximumRPM: Double?
-    let targetRPM: Double?
-    /// 右列的风扇：图标放最右、文字右对齐，和左列对称；进度条和下面一行不变
-    var mirrored = false
-    /// 面板开着才转
-    var isActive = true
+/// 右列只镜像图标和读数，进度条、最低和最高转速的位置保持不变。
+final class FanReadoutCard: NSView {
+    override var isFlipped: Bool { true }
+    static let height: CGFloat = 87
+    static let barY: CGFloat = 62
+    let blades = FanBladesGraphic()
+    let slider = FanSlider(frame: .zero)
+    private var showsManualControls = false
+    private let percent = fanText(12, .semibold, color: FanitoPalette.foreground, digits: true)
+    private let name = fanText(12)
+    private let speed = NumericLabel(font: .fanitoDigits(ofSize: 24, weight: .semibold))
+    private let unit = fanText(11, .medium, color: FanitoPalette.foregroundTertiary)
+    private let captions = (0..<3).map { _ in fanText(10, color: FanitoPalette.foregroundTertiary, digits: true) }
+    private let track = CALayer()
+    private let fill = CALayer()
+    private let marker = CALayer()
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                if mirrored {
-                    Spacer(minLength: 0)
-                } else {
-                    FanBladesGraphic(rpm: rpm, isActive: isActive)
-                }
-                VStack(alignment: mirrored ? .trailing : .leading, spacing: 1) {
-                    Text(name)
-                        .font(.system(size: 12))
-                        .foregroundStyle(FanitoPalette.foregroundSecondary)
-                        .lineLimit(1)
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(PanelFormat.rpm(rpm))
-                            .font(.system(size: 24, weight: .semibold))
-                            .monospacedDigit()
-                            .fanitoNumericTransition(Int(rpm.rounded()))
-                        Text("rpm")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(FanitoPalette.foregroundTertiary)
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                }
-                if mirrored {
-                    FanBladesGraphic(rpm: rpm, isActive: isActive)
-                } else {
-                    Spacer(minLength: 0)
-                }
-            }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        addSubview(blades)
+        addSubview(speed)
+        for field in [name, unit] + captions { addSubview(field) }
+        unit.stringValue = "rpm"
+        unit.sizeToFit()
+        track.cornerRadius = 3
+        track.masksToBounds = true
+        fill.anchorPoint = .zero
+        marker.cornerRadius = 1
+        layer?.addSublayer(track)
+        track.addSublayer(fill)
+        layer?.addSublayer(marker)
+        addSubview(percent)
+        addSubview(slider)
+        updateColors()
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+    }
 
-            bar
-                .padding(.top, 12)
-                .padding(.bottom, 6)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-            HStack {
-                Text(minimumRPM.map { FanitoLocalization.format("Min %@", PanelFormat.rpm($0)) } ?? "")
-                Spacer(minLength: 4)
-                // 停转时中间写「停转」，否则写目标
-                if rpm <= 0 {
-                    Text(FanitoLocalization.string("Stopped"))
-                } else if let target = visibleTarget {
-                    Text(FanitoLocalization.format("Target %@", PanelFormat.rpm(target)))
-                }
-                Spacer(minLength: 4)
-                Text(maximumRPM.map { FanitoLocalization.format("Max %@", PanelFormat.rpm($0)) } ?? "")
-            }
-            .font(.system(size: 10))
-            .monospacedDigit()
-            .foregroundStyle(FanitoPalette.foregroundTertiary)
-            .lineLimit(1)
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            track.backgroundColor = FanitoPalette.track.cgColor
+            fill.backgroundColor = FanitoPalette.foreground.opacity(0.7).cgColor
+            marker.backgroundColor = FanitoPalette.foreground.cgColor
+            CATransaction.commit()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
-    private var visibleTarget: Double? {
-        guard let targetRPM, targetRPM > 0 else { return nil }
-        return targetRPM
-    }
-
-    /// 0…1 的位置；读不到范围时为 nil
-    private func fraction(_ value: Double) -> Double? {
-        guard let minimumRPM, let maximumRPM, maximumRPM > minimumRPM else { return nil }
-        return FanController.percent(forRPM: value, minimumRPM: minimumRPM, maximumRPM: maximumRPM) / 100
-    }
-
-    private var bar: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let filled = rpm <= 0 ? 0 : max(0.02, min(1, fraction(rpm) ?? 0))
-            // 整根条按胶囊裁切，左端是圆的；绿色右端是平头，白线就压在绿色末端，两者重合
-            ZStack(alignment: .leading) {
-                FanitoPalette.track
-                Rectangle()
-                    .fill(FanitoPalette.green)
-                    .frame(width: width * filled)
-            }
-            .clipShape(Capsule())
-            .overlay(alignment: .leading) {
-                if filled > 0 {
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(FanitoPalette.foreground)
-                        .frame(width: 2, height: 12)
-                        .offset(x: min(max(width * filled - 1, 0), width - 2))
-                }
-            }
-            .frame(height: 6)
-            .frame(maxHeight: .infinity)
-            .fanitoAnimation(FanitoMotion.data, value: filled)
+    func update(fan: FanUsage, count: Int, target: Double?, mirrored: Bool, active: Bool,
+                manualPercent: Double? = nil, animateModeChange: Bool = false) {
+        let width = bounds.width
+        let rpm = fan.revolutionsPerMinute
+        let manual = manualPercent != nil
+        if !manual || slider.tag != fan.index { slider.cancelDrag() }
+        slider.tag = fan.index
+        setAccessibilityRole(manual ? .group : .staticText)
+        blades.setFrameOrigin(NSPoint(x: mirrored ? width - 34 : 0, y: 5))
+        blades.update(rpm: rpm, active: active)
+        name.alignment = mirrored ? .right : .left
+        name.stringValue = FanLabel.title(for: fan, count: count)
+        name.frame = NSRect(x: mirrored ? -2 : 42, y: 0, width: width - 40, height: 15)
+        if manual {
+            slider.frame = NSRect(x: 0, y: Self.barY - 12, width: width, height: 24)
+            slider.setAccessibilityLabel(name.stringValue + " · " + FanitoLocalization.string("Manual fan speed"))
+            let textWidth = ceil((name.stringValue as NSString).size(withAttributes: [.font: name.font!]).width)
+            let labelWidth = min(textWidth + 6, width - 88)
+            name.frame = NSRect(x: mirrored ? width - 42 - labelWidth : 42, y: 0, width: labelWidth, height: 15)
+            percent.alignment = mirrored ? .right : .left
+            percent.frame = NSRect(x: mirrored ? name.frame.minX - 46 : name.frame.maxX + 2, y: 0, width: 44, height: 15)
         }
-        .frame(height: 12)
+        if showsManualControls != manual || !animateModeChange {
+            showsManualControls = manual
+            FanitoMotion.setManualControls([slider, percent], visible: manual, animated: animateModeChange)
+        }
+        speed.setNumericText(PanelFormat.rpm(rpm))
+        let x = mirrored ? width - 44 - speed.frame.width - unit.frame.width + 3 : 42
+        speed.setFrameOrigin(NSPoint(x: x, y: 15))
+        unit.setFrameOrigin(NSPoint(x: speed.frame.maxX - 1, y: 15 + speed.firstBaselineOffsetFromTop - unit.firstBaselineOffsetFromTop))
+
+        var fraction = 0.0
+        if let low = fan.minimumRPM, let high = fan.maximumRPM, high > low {
+            fraction = FanController.percent(forRPM: rpm, minimumRPM: low, maximumRPM: high) / 100
+        }
+        let filled = rpm <= 0 ? 0 : width * max(0.02, min(1, fraction))
+        CATransaction.begin()
+        CATransaction.setDisableActions(!active || track.frame.width != width || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        CATransaction.setAnimationDuration(0.24)
+        track.frame = CGRect(x: 0, y: Self.barY - 3, width: width, height: 6)
+        fill.frame = CGRect(x: 0, y: 0, width: filled, height: 6)
+        marker.isHidden = !manual && filled == 0
+        if !manual { positionMarker(at: filled) }
+        CATransaction.commit()
+
+        captions[0].stringValue = fan.minimumRPM.map { FanitoLocalization.format("Min %@", PanelFormat.rpm($0)) } ?? ""
+        captions[2].stringValue = fan.maximumRPM.map { FanitoLocalization.format("Max %@", PanelFormat.rpm($0)) } ?? ""
+        if let manualPercent {
+            preview(manualPercent, for: fan)
+            return
+        }
+        updateCaptions(target: target, stopped: rpm <= 0)
+    }
+
+    private func positionMarker(at x: CGFloat) {
+        marker.frame = CGRect(x: min(max(x - 1, 0), bounds.width - 2), y: Self.barY - 6, width: 2, height: 12)
+    }
+
+    func preview(_ value: Double, for fan: FanUsage) {
+        slider.doubleValue = value
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        positionMarker(at: bounds.width * value / 100)
+        CATransaction.commit()
+        percent.stringValue = PanelFormat.percent(value)
+        slider.setAccessibilityValueDescription(percent.stringValue)
+        var target: Double?
+        if let low = fan.minimumRPM, let high = fan.maximumRPM {
+            target = FanController.rpm(forPercent: value, minimumRPM: low, maximumRPM: high)
+        }
+        updateCaptions(target: target, stopped: false)
+    }
+
+    private func updateCaptions(target: Double?, stopped: Bool) {
+        let width = bounds.width
+        if stopped {
+            captions[1].stringValue = FanitoLocalization.string("Stopped")
+        } else if let target, target > 0 {
+            captions[1].stringValue = FanitoLocalization.format("Target %@", PanelFormat.rpm(target))
+        } else {
+            captions[1].stringValue = ""
+        }
+        for field in captions { field.sizeToFit() }
+        let available = max(0, width + 4 - captions[0].frame.width - captions[2].frame.width)
+        let centerWidth = min(available, captions[1].frame.width)
+        captions[0].setFrameOrigin(NSPoint(x: -2, y: 74))
+        captions[1].frame = NSRect(x: captions[0].frame.maxX + (available - centerWidth) / 2,
+                                   y: 74, width: centerWidth, height: 13)
+        captions[2].setFrameOrigin(NSPoint(x: width + 2 - captions[2].frame.width, y: 74))
+        let values = [name.stringValue, showsManualControls ? percent.stringValue : "", speed.stringValue, unit.stringValue]
+            + captions.map(\.stringValue)
+        setAccessibilityLabel(values.filter { !$0.isEmpty }.joined(separator: " "))
     }
 }

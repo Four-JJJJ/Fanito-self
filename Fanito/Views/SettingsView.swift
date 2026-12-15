@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-enum SettingsSection: String, CaseIterable, Identifiable {
+enum SettingsSection: String, CaseIterable {
     case fans, display, alerts, general, about
 
-    var id: String { rawValue }
+    var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
 
     var title: String {
         let key: String = switch self {
@@ -17,73 +17,98 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         return FanitoLocalization.string(key)
     }
 
-    /// 风扇用资源里的实心四叶风扇（和菜单栏同一个形状），其余用系统符号
-    var icon: Image {
+    var icon: NSImage? {
         switch self {
-        case .fans: Image("FanBlades")
-        case .display: Image(systemName: "macwindow")
-        case .alerts: Image(systemName: "bell")
-        case .general: Image(systemName: "gearshape")
-        case .about: Image(systemName: "info.circle")
+        case .fans: NSImage(named: "FanBlades")
+        case .display: NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        case .alerts: NSImage(systemSymbolName: "bell", accessibilityDescription: nil)
+        case .general: NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        case .about: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
         }
     }
+
+    var needsLiveData: Bool { self != .general && self != .about }
 }
 
-struct SettingsView: View {
-    let onLiveDataChange: (Bool) -> Void
-    @State private var section: SettingsSection = .fans
-    @AppStorage(PreferenceKey.appLanguage) private var appLanguage = AppLanguage.english.rawValue
+class SettingsPage: NSView {
+    let monitor: SystemMonitor
+    let fanController: FanController
+    let updates: UpdateController
+    var heightDidChange: ((CGFloat) -> Void)?
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        TabView(selection: $section) {
-            ForEach(SettingsSection.allCases) { item in
-                FanitoSettingsScrollablePage {
-                    Group {
-                        switch item {
-                        case .fans: FanSettings()
-                        case .display: DisplaySettings()
-                        case .alerts: AlertSettings()
-                        case .general: GeneralSettings()
-                        case .about: AboutSettings()
-                        }
-                    }
-                }
-                .tabItem { Label { Text(item.title) } icon: { item.icon } }
-                .tag(item)
+    init(monitor: SystemMonitor, fanController: FanController, updates: UpdateController) {
+        self.monitor = monitor
+        self.fanController = fanController
+        self.updates = updates
+        super.init(frame: NSRect(x: 0, y: 0, width: 640, height: 0))
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func didShow() {}
+    func didHide() {}
+    func refresh() {}
+
+    func setSections(_ sections: [NSView]) {
+        subviews = sections
+        updateLayout(animated: false) {}
+    }
+
+    func updateLayout(animated: Bool = true, animation: Animation = FanitoMotion.standard,
+                      changes: () -> Void, completion: (() -> Void)? = nil) {
+        var targetHeight: CGFloat = 0
+        func update() {
+            changes()
+            var y: CGFloat = 16
+            for (index, view) in subviews.enumerated() {
+                if index > 0 { y += 20 }
+                view.frame.origin = NSPoint(x: 20, y: y)
+                y += (view as? SettingsSectionView)?.targetHeight ?? view.frame.height
             }
+            targetHeight = y + 16
         }
-        .onChange(of: section, initial: true) { _, section in
-            onLiveDataChange(section != .general && section != .about)
+        if animated, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.animate(animation, changes: update, completion: completion)
+        } else {
+            update()
+            completion?()
         }
-        .id(appLanguage)
-        .frame(width: 640)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(FanitoSettingsTheme.background)
-        .buttonStyle(FanitoFlatButtonStyle())
-        .toggleStyle(FanitoFormSwitchStyle())
-        .controlSize(.small)
-        .tint(FanitoSettingsTheme.accent)
-        .foregroundStyle(FanitoSettingsTheme.primaryText)
-        .environment(\.locale, (AppLanguage(rawValue: appLanguage) ?? .english).locale)
+        guard frame.height != targetHeight else { return }
+        frame.size.height = targetHeight
+        heightDidChange?(targetHeight)
     }
 }
 
-// 短页随内容收缩，长页限高滚动，不让内容进入工具栏。
-struct FanitoSettingsScrollablePage<Content: View>: View {
-    @ViewBuilder let content: Content
-    @State private var contentHeight: CGFloat = 640
-
-    var body: some View {
-        ScrollView {
-            content
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+final class SettingsView: NSView {
+    private let scroll = NSScrollView()
+    var page: SettingsPage? {
+        get { scroll.documentView as? SettingsPage }
+        set {
+            scroll.documentView = newValue
+            newValue?.scroll(.zero)
         }
-        .frame(height: min(640, contentHeight))
-        .clipped()
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.hidden)
-        .fanitoSettingsPageTop()
-        .background(FanitoSettingsTheme.background)
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.verticalScrollElasticity = .automatic
+        scroll.horizontalScrollElasticity = .none
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.frame = bounds
+        scroll.autoresizingMask = [.width, .height]
+        addSubview(scroll)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        FanitoSettingsTheme.background.setFill()
+        bounds.fill()
+        FanitoSettingsTheme.border.setFill()
+        NSRect(x: 0, y: bounds.maxY - 0.5, width: bounds.width, height: 0.5).fill()
     }
 }

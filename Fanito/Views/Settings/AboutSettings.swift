@@ -1,11 +1,8 @@
 import AppKit
-import SwiftUI
 
-struct AboutSettings: View {
-    @EnvironmentObject private var monitor: SystemMonitor
-    @EnvironmentObject private var updates: UpdateController
-    @State private var exportError: String?
-    @AppStorage(PreferenceKey.appLanguage) private var appLanguage = AppLanguage.english.rawValue
+final class AboutSettings: SettingsPage {
+    private var exportError: String?
+    private var language: AppLanguage { FanitoLocalization.currentLanguage }
 
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -15,72 +12,66 @@ struct AboutSettings: View {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Image(nsImage: NSImage(named: "AppIcon") ?? NSApp.applicationIconImage)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 96 * 185 / 824, style: .continuous))
-                .accessibilityHidden(true)
-            Text("Fanito")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(FanitoSettingsTheme.primaryText)
-                .padding(.top, FanitoSettingsSpace.lg)
-            Text(FanitoLocalization.string("Every spin, just right."))
-                .font(.system(size: 13))
-                .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                .padding(.top, FanitoSettingsSpace.xs)
-            VStack(spacing: 2) {
-                Text(FanitoLocalization.format("Version %@ · Build %@", version, build))
-                    .monospacedDigit()
-                Text(FanitoSystemInfo.description(language: language))
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(FanitoSettingsTheme.secondaryText)
-            .padding(.top, FanitoSettingsSpace.md)
-            HStack(spacing: FanitoSettingsSpace.sm) {
-                Button {
-                    updates.checkForUpdates()
-                } label: {
-                    Label(FanitoLocalization.string("Check for updates"), systemImage: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(FanitoFlatButtonStyle())
-                .disabled(!updates.canCheckForUpdates)
-                Button {
-                    exportDiagnostics()
-                } label: {
-                    Label(FanitoLocalization.string("Export diagnostics…"), systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(FanitoFlatButtonStyle())
-                Button(role: .destructive) {
-                    NSApp.terminate(nil)
-                } label: {
-                    Label(FanitoLocalization.string("Quit"), systemImage: "power")
-                }
-                .buttonStyle(FanitoFlatButtonStyle())
-            }
-            .fixedSize()
-            .padding(.top, 24)
-            Group {
-                if let exportError {
-                    Text(exportError).foregroundStyle(FanitoSettingsTheme.error)
-                } else if let configurationError = updates.configurationError {
-                    Text(FanitoLocalization.string(configurationError)).foregroundStyle(FanitoSettingsTheme.secondaryText)
-                }
-            }
-            .font(.system(size: 12))
-            .padding(.top, FanitoSettingsSpace.md)
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, FanitoSettingsSpace.xl)
-        .padding(.vertical, FanitoSettingsSpace.section)
-    }
+    override func refresh() {
+        let content = NSView()
+        let icon = NSImageView(frame: NSRect(x: 0, y: 0, width: 96, height: 96))
+        icon.image = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.wantsLayer = true
+        icon.layer?.cornerRadius = 96 * 185 / 824
+        icon.layer?.cornerCurve = .continuous
+        icon.layer?.masksToBounds = true
+        icon.setAccessibilityElement(false)
 
-    private var language: AppLanguage {
-        AppLanguage(rawValue: appLanguage) ?? .english
+        let secondary = FanitoSettingsTheme.secondaryText
+        let versionLabel = SettingsLabel(
+            FanitoLocalization.format("Version %@ · Build %@", version, build),
+            size: 12, color: secondary
+        )
+        versionLabel.font = .fanitoDigits(ofSize: 12, weight: .regular)
+        versionLabel.sizeToFit()
+
+        let check = FanitoFlatButton(
+            FanitoLocalization.string("Check for updates"), symbol: "arrow.triangle.2.circlepath"
+        ) { [weak self] in self?.updates.checkForUpdates() }
+        check.isEnabled = updates.canCheckForUpdates
+        let export = FanitoFlatButton(
+            FanitoLocalization.string("Export diagnostics…"), symbol: "square.and.arrow.up"
+        ) { [weak self] in self?.exportDiagnostics() }
+        let quit = FanitoFlatButton(FanitoLocalization.string("Quit"), destructive: true, symbol: "power") {
+            NSApp.terminate(nil)
+        }
+        let buttons = NSView()
+        for button in [check, export, quit] {
+            button.setFrameOrigin(NSPoint(x: buttons.frame.width + (buttons.subviews.isEmpty ? 0 : 8), y: 0))
+            buttons.addSubview(button)
+            buttons.setFrameSize(NSSize(width: button.frame.maxX, height: button.frame.height))
+        }
+
+        var rows: [(NSView, CGFloat)] = [
+            (icon, 16),
+            (SettingsLabel("Fanito", size: 20, weight: .semibold), 16),
+            (SettingsLabel(FanitoLocalization.string("Every spin, just right."), color: secondary), 4),
+            (versionLabel, 12),
+            (SettingsLabel(FanitoSystemInfo.description(language: language), size: 12, color: secondary), 2),
+            (buttons, 24)
+        ]
+        if let message = exportError ?? updates.configurationError.map({ FanitoLocalization.string($0) }) {
+            let label = SettingsLabel(
+                message, size: 12, color: exportError == nil ? secondary : FanitoSettingsTheme.error, width: 600
+            )
+            label.alignment = .center
+            rows.append((label, 12))
+        }
+        let height = rows.reduce(CGFloat(16)) { $0 + $1.0.frame.height + $1.1 }
+        content.setFrameSize(NSSize(width: 600, height: height))
+        var y = height
+        for (row, spacing) in rows {
+            y -= row.frame.height + spacing
+            row.setFrameOrigin(NSPoint(x: (600 - row.frame.width) / 2, y: y))
+            content.addSubview(row)
+        }
+        setSections([content])
     }
 
     private func exportDiagnostics() {
@@ -104,5 +95,6 @@ struct AboutSettings: View {
         } catch {
             exportError = error.localizedDescription
         }
+        refresh()
     }
 }

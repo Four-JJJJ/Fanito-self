@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 
 /// 曲线编辑的纯计算，画布和编辑行共用。
 enum FanCurveEditing {
@@ -48,302 +48,288 @@ enum FanCurveEditing {
 }
 
 /// 可拖动的温度曲线图：横轴温度，纵轴转速百分比。
-struct FanCurveCanvas: View {
-    let curve: FanCurveProfile
-    @Binding var selectedPointID: UUID?
-    /// 当前温度和它在曲线上对应的百分比。
-    var current: (celsius: Double, percent: Double)?
-    /// 提醒温度；曲线温度来源与提醒无关时为 nil，不画提醒区。
-    var alertCelsius: Double?
-    var onChange: (UUID, Double, Double) -> Void
+final class FanCurveCanvas: NSView {
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    var onSelect: ((UUID) -> Void)?
+    var onChange: ((UUID, Double, Double) -> Void)?
 
-    @FocusState private var focused: Bool
-    @State private var draggingID: UUID?
-    @State private var dragCelsius: Double?
-    @State private var dragPercent: Double?
-    @State private var grabOffset = CGSize.zero
-    @State private var hoveringID: UUID?
-
-    private static let space = "fanito.curveCanvas"
-    private static let hitRadius: CGFloat = 14
-    private static let left: CGFloat = 34
-    private static let right: CGFloat = 8
-    private static let top: CGFloat = 8
-    private static let bottom: CGFloat = 24
+    private var points: [FanCurvePoint] = []
+    private var selectedID: UUID?
+    private var current: (celsius: Double, percent: Double)?
+    private var alertCelsius: Double?
+    private var handles: [UUID: CurveHandle] = [:]
+    private var dragging: FanCurvePoint?
+    var isDragging: Bool { dragging != nil }
+    private var grabOffset = CGPoint.zero
     private let minC = FanCurveProfile.minimumCelsius
     private let maxC = FanCurveProfile.maximumCelsius
-
-    private var sortedPoints: [FanCurvePoint] { curve.points.sorted { $0.celsius < $1.celsius } }
-
-    /// 拖动中的点用临时值显示。
-    private var displayPoints: [FanCurvePoint] {
-        curve.points.map { point in
-            guard point.id == draggingID, let dragCelsius, let dragPercent else { return point }
-            return FanCurvePoint(id: point.id, celsius: dragCelsius, percent: dragPercent)
-        }
-        .sorted { $0.celsius < $1.celsius }
+    private var plot: CGRect {
+        CGRect(x: 34, y: 8, width: bounds.width - 42, height: bounds.height - 32)
     }
 
-    var body: some View {
-        GeometryReader { geometry in
-            let points = displayPoints
-            let plot = CGRect(
-                x: Self.left, y: Self.top,
-                width: max(1, geometry.size.width - Self.left - Self.right),
-                height: max(1, geometry.size.height - Self.top - Self.bottom)
-            )
-            ZStack(alignment: .topLeading) {
-                chrome(plot)
-                curveLayer(plot, points: points)
-                if let current { nowMarker(current, plot: plot) }
-                if let id = draggingID, let point = points.first(where: { $0.id == id }) {
-                    dragLabel(point, plot: plot)
-                }
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    handle(point, index: index, plot: plot)
-                }
-            }
-            .contentShape(Rectangle())
-            .coordinateSpace(name: Self.space)
-        }
-        .focusable()
-        .focused($focused)
-        .focusEffectDisabled()
-        .onTapGesture { focused = true }
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
-            guard let id = selectedPointID, let point = sortedPoints.first(where: { $0.id == id }) else {
-                return .ignored
-            }
-            let step = press.modifiers.contains(.shift) ? 5.0 : 1.0
-            switch press.key {
-            case .leftArrow: nudge(point, celsius: -step)
-            case .rightArrow: nudge(point, celsius: step)
-            case .upArrow: nudge(point, percent: step)
-            default: nudge(point, percent: -step)
-            }
-            return .handled
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(FanitoLocalization.string("Draggable temperature curve"))
-        .accessibilityValue(FanitoLocalization.format("%d control points", curve.points.count))
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(FanitoLocalization.string("Draggable temperature curve"))
     }
 
-    // MARK: - 坐标换算
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func position(_ celsius: Double, _ percent: Double, _ plot: CGRect) -> CGPoint {
+    func update(
+        points: [FanCurvePoint], selected: UUID,
+        current: (celsius: Double, percent: Double)?, alertCelsius: Double?
+    ) {
+        if self.points != points || selectedID != selected {
+            if self.points != points { dragging = nil }
+            self.points = points
+            selectedID = selected
+            for (id, handle) in handles where !points.contains(where: { $0.id == id }) {
+                handle.removeFromSuperview()
+                handles[id] = nil
+            }
+            for point in points where handles[point.id] == nil {
+                let handle = CurveHandle(id: point.id)
+                handles[point.id] = handle
+                addSubview(handle)
+            }
+            updateHandles()
+            setAccessibilityValue(FanitoLocalization.format("%d control points", points.count))
+            needsDisplay = true
+        }
+        if self.current?.celsius != current?.celsius || self.current?.percent != current?.percent
+            || self.alertCelsius != alertCelsius {
+            self.current = current
+            self.alertCelsius = alertCelsius
+            needsDisplay = true
+        }
+    }
+
+    private func position(_ celsius: Double, _ percent: Double) -> CGPoint {
         let tx = (min(max(celsius, minC), maxC) - minC) / (maxC - minC)
         let ty = min(max(percent, 0), 100) / 100
         return CGPoint(x: plot.minX + plot.width * tx, y: plot.maxY - plot.height * ty)
     }
 
-    private func values(at location: CGPoint, _ plot: CGRect) -> (celsius: Double, percent: Double) {
-        let tx = min(max(Double((location.x - plot.minX) / plot.width), 0), 1)
-        let ty = min(max(Double((plot.maxY - location.y) / plot.height), 0), 1)
-        return (minC + (maxC - minC) * tx, ty * 100)
+    private var displayPoints: [FanCurvePoint] {
+        guard let dragging else { return points }
+        return points.map { $0.id == dragging.id ? dragging : $0 }.sorted { $0.celsius < $1.celsius }
     }
 
-    // MARK: - 绘制
-
-    private func chrome(_ plot: CGRect) -> some View {
-        let alertX = position(alertCelsius ?? maxC, 0, plot).x
-        let bandWidth = max(0, plot.maxX - alertX)
-        return ZStack(alignment: .topLeading) {
-            // 提醒温度右侧的提醒区
-            if let alertCelsius, alertCelsius < maxC {
-                Rectangle()
-                    .fill(FanitoSettingsTheme.error.opacity(0.1))
-                    .frame(width: bandWidth, height: plot.height)
-                    .position(x: alertX + bandWidth / 2, y: plot.midY)
-                Path { path in
-                    path.move(to: CGPoint(x: alertX, y: plot.minY))
-                    path.addLine(to: CGPoint(x: alertX, y: plot.maxY))
-                }
-                .stroke(FanitoSettingsTheme.error.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                Text(FanitoLocalization.format("CPU alert %d°", Int(alertCelsius.rounded())))
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(FanitoSettingsTheme.error)
-                    .fixedSize()
-                    .position(x: alertX + bandWidth / 2, y: plot.maxY - 10)
-            }
-            Path { path in
-                for percent in stride(from: 0.0, through: 100, by: 20) {
-                    let y = position(minC, percent, plot).y
-                    path.move(to: CGPoint(x: plot.minX, y: y))
-                    path.addLine(to: CGPoint(x: plot.maxX, y: y))
-                }
-                for celsius in stride(from: minC, through: maxC, by: 10) {
-                    let x = position(celsius, 0, plot).x
-                    path.move(to: CGPoint(x: x, y: plot.minY))
-                    path.addLine(to: CGPoint(x: x, y: plot.maxY))
-                }
-            }
-            .stroke(FanitoSettingsTheme.separator, lineWidth: 1)
-            ForEach(Array(stride(from: 0, through: 100, by: 20)), id: \.self) { percent in
-                Text("\(percent)%")
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                    .frame(width: Self.left - 4, alignment: .trailing)
-                    .position(x: (Self.left - 4) / 2, y: position(minC, Double(percent), plot).y)
-            }
-            ForEach(Array(stride(from: 30, through: 100, by: 10)), id: \.self) { celsius in
-                Text("\(celsius)°")
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                    .position(x: position(Double(celsius), 0, plot).x, y: plot.maxY + Self.bottom / 2 + 1)
-            }
+    private func updateHandles() {
+        for (index, point) in displayPoints.enumerated() {
+            guard let handle = handles[point.id] else { continue }
+            let center = position(point.celsius, point.percent)
+            handle.setFrameOrigin(CGPoint(x: center.x - 14, y: center.y - 14))
+            handle.toolTip = "\(Int(point.celsius.rounded()))°, \(Int(point.percent.rounded()))%"
+            handle.setAccessibilityLabel(FanitoLocalization.format("Control point %d", index + 1))
+            handle.setAccessibilityValue(handle.toolTip)
+            handle.setAccessibilitySelected(selectedID == point.id)
+            handle.needsDisplay = true
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
-    private func curveLayer(_ plot: CGRect, points: [FanCurvePoint]) -> some View {
-        let steps = 96
-        let profile = TemperatureFanCurve(points: points)
-        let samples = (0...steps).map { step -> CGPoint in
-            let celsius = minC + (maxC - minC) * Double(step) / Double(steps)
-            return position(celsius, profile.percent(at: celsius), plot)
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = FanitoSettingsTheme.self
+        func vertical(_ x: CGFloat, color: NSColor) {
+            let path = NSBezierPath()
+            path.move(to: CGPoint(x: x, y: plot.minY))
+            path.line(to: CGPoint(x: x, y: plot.maxY))
+            path.setLineDash([3, 3], count: 2, phase: 0)
+            color.setStroke()
+            path.stroke()
         }
-        return ZStack {
-            Path { path in
-                guard let first = samples.first, let last = samples.last else { return }
-                path.move(to: CGPoint(x: first.x, y: plot.maxY))
-                path.addLine(to: first)
-                samples.dropFirst().forEach { path.addLine(to: $0) }
-                path.addLine(to: CGPoint(x: last.x, y: plot.maxY))
-                path.closeSubpath()
+        func label(_ text: String, x: CGFloat, y: CGFloat, color: NSColor, trailing: Bool = false, capsule: Bool = false) {
+            let value = NSAttributedString(string: text, attributes: [
+                .font: NSFont.fanitoDigits(ofSize: 10, weight: .regular),
+                .foregroundColor: color
+            ])
+            let size = value.size()
+            let origin = CGPoint(x: x - (trailing ? size.width : size.width / 2), y: y - size.height / 2)
+            if capsule {
+                let rect = CGRect(x: origin.x - 8, y: y - 10, width: size.width + 16, height: 20)
+                let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+                theme.surface.setFill()
+                path.fill()
+                theme.border.setStroke()
+                path.lineWidth = 0.5
+                path.stroke()
             }
-            .fill(FanitoSettingsTheme.primaryText.opacity(0.07))
-            Path { path in
-                guard let first = samples.first else { return }
-                path.move(to: first)
-                samples.dropFirst().forEach { path.addLine(to: $0) }
-            }
-            .stroke(FanitoSettingsTheme.primaryText.opacity(0.95), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            value.draw(at: origin)
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
 
-    /// 当前温度的竖虚线和曲线上的绿点；读数文字放在图上方，不遮挡控制点。
-    private func nowMarker(_ now: (celsius: Double, percent: Double), plot: CGRect) -> some View {
-        let location = position(now.celsius, now.percent, plot)
-        return ZStack {
-            Path { path in
-                path.move(to: CGPoint(x: location.x, y: plot.minY))
-                path.addLine(to: CGPoint(x: location.x, y: plot.maxY))
-            }
-            .stroke(FanitoSettingsTheme.accent, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            Circle().fill(FanitoSettingsTheme.accent)
-                .frame(width: 8, height: 8)
-                .position(location)
+        if let alertCelsius, alertCelsius < maxC {
+            let x = position(alertCelsius, 0).x
+            theme.error.opacity(0.1).setFill()
+            CGRect(x: x, y: plot.minY, width: plot.maxX - x, height: plot.height).fill()
+            vertical(x, color: theme.error.opacity(0.7))
+            label(FanitoLocalization.format("CPU alert %d°", Int(alertCelsius.rounded())),
+                  x: (x + plot.maxX) / 2, y: plot.maxY - 10, color: theme.error)
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func dragLabel(_ point: FanCurvePoint, plot: CGRect) -> some View {
-        let location = position(point.celsius, point.percent, plot)
-        return Text("\(Int(point.celsius.rounded()))° · \(Int(point.percent.rounded()))%")
-            .font(.system(size: 10).monospacedDigit())
-            .foregroundStyle(FanitoSettingsTheme.primaryText)
-            .fixedSize()
-            .padding(.horizontal, 8)
-            .frame(height: 20)
-            .fanitoCard(in: Capsule())
-            .position(
-                x: min(max(location.x, plot.minX + 30), plot.maxX - 30),
-                y: point.percent > 85 ? location.y + 22 : location.y - 22
-            )
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    private func handle(_ point: FanCurvePoint, index: Int, plot: CGRect) -> some View {
-        let isDragging = point.id == draggingID
-        let isSelected = point.id == selectedPointID
-        let dotSize: CGFloat = isDragging || point.id == hoveringID ? 11 : 10
-        let summary = "\(Int(point.celsius.rounded()))°, \(Int(point.percent.rounded()))%"
-        return ZStack {
-            if isSelected {
-                Circle().fill(FanitoSettingsTheme.primaryText.opacity(0.18)).frame(width: 22, height: 22)
-            }
-            Circle()
-                .fill(FanitoSettingsTheme.primaryText.opacity(0.96))
-                .overlay { Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 1) }
-                .frame(width: dotSize, height: dotSize)
+        let grid = NSBezierPath()
+        for percent in stride(from: 0, through: 100, by: 20) {
+            let y = position(minC, Double(percent)).y
+            grid.move(to: CGPoint(x: plot.minX, y: y))
+            grid.line(to: CGPoint(x: plot.maxX, y: y))
+            label("\(percent)%", x: plot.minX - 4, y: y, color: theme.secondaryText, trailing: true)
         }
-        // 手势和悬停要放在 position 之前，否则命中区域会变成整个绘图区
-        .frame(width: Self.hitRadius * 2, height: Self.hitRadius * 2)
-        .contentShape(Circle())
-        .gesture(dragGesture(for: point, plot: plot))
-        .onHover { hoveringID = $0 ? point.id : nil }
-        .fanitoCursor(.openHand)
-        .help(summary)
-        .accessibilityElement()
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityLabel(FanitoLocalization.format("Control point %d", index + 1))
-        .accessibilityValue(summary)
-        .accessibilityAction(named: Text(FanitoLocalization.string("Raise temperature"))) { nudge(point, celsius: 1) }
-        .accessibilityAction(named: Text(FanitoLocalization.string("Lower temperature"))) { nudge(point, celsius: -1) }
-        .accessibilityAction(named: Text(FanitoLocalization.string("Raise fan speed"))) { nudge(point, percent: 1) }
-        .accessibilityAction(named: Text(FanitoLocalization.string("Lower fan speed"))) { nudge(point, percent: -1) }
-        .position(position(point.celsius, point.percent, plot))
+        for celsius in stride(from: Int(minC), through: Int(maxC), by: 10) {
+            let x = position(Double(celsius), 0).x
+            grid.move(to: CGPoint(x: x, y: plot.minY))
+            grid.line(to: CGPoint(x: x, y: plot.maxY))
+            label("\(celsius)°", x: x, y: plot.maxY + 13, color: theme.secondaryText)
+        }
+        theme.separator.setStroke()
+        grid.stroke()
+
+        let curve = TemperatureFanCurve(points: displayPoints)
+        let path = NSBezierPath()
+        path.move(to: position(minC, curve.percent(at: minC)))
+        for step in 1...96 {
+            let celsius = minC + (maxC - minC) * Double(step) / 96
+            path.line(to: position(celsius, curve.percent(at: celsius)))
+        }
+        path.lineJoinStyle = .round
+        path.lineWidth = 2
+        theme.primaryText.opacity(0.95).setStroke()
+        path.stroke()
+        path.line(to: position(maxC, 0))
+        path.line(to: position(minC, 0))
+        path.close()
+        theme.primaryText.opacity(0.07).setFill()
+        path.fill()
+
+        if let current {
+            let center = position(current.celsius, current.percent)
+            vertical(center.x, color: theme.accent)
+            theme.accent.setFill()
+            NSBezierPath(ovalIn: CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8)).fill()
+        }
+        if let dragging {
+            let center = position(dragging.celsius, dragging.percent)
+            label("\(Int(dragging.celsius.rounded()))° · \(Int(dragging.percent.rounded()))%",
+                  x: min(max(center.x, plot.minX + 30), plot.maxX - 30),
+                  y: center.y + (dragging.percent > 85 ? 22 : -22), color: theme.primaryText, capsule: true)
+        }
     }
 
-    // MARK: - 交互
-
-    private func dragGesture(for point: FanCurvePoint, plot: CGRect) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
-            .onChanged { value in
-                if draggingID == nil {
-                    let origin = position(point.celsius, point.percent, plot)
-                    let distance = hypot(value.startLocation.x - origin.x, value.startLocation.y - origin.y)
-                    guard distance <= Self.hitRadius else { return }
-                    // 记下抓取位置，拖动时圆点不会跳到指针中心
-                    grabOffset = CGSize(
-                        width: value.startLocation.x - origin.x,
-                        height: value.startLocation.y - origin.y
-                    )
-                    draggingID = point.id
-                    selectedPointID = point.id
-                    focused = true
-                }
-                guard draggingID == point.id else { return }
-                let next = constrained(point, at: value.location, plot: plot)
-                dragCelsius = next.celsius
-                dragPercent = next.percent
-            }
-            .onEnded { value in
-                guard draggingID == point.id else { return }
-                let next = constrained(point, at: value.location, plot: plot)
-                onChange(point.id, next.celsius, next.percent)
-                draggingID = nil
-                dragCelsius = nil
-                dragPercent = nil
-                grabOffset = .zero
-            }
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
     }
 
-    private func constrained(
-        _ point: FanCurvePoint, at location: CGPoint, plot: CGRect
-    ) -> (celsius: Double, percent: Double) {
-        let center = CGPoint(x: location.x - grabOffset.width, y: location.y - grabOffset.height)
-        let mapped = values(at: center, plot)
-        let others = curve.points.filter { $0.id != point.id }.map(\.celsius)
-        return (
-            FanCurveEditing.freeCelsius(requested: mapped.celsius, current: point.celsius, occupied: others),
-            min(max(mapped.percent.rounded(), 0), 100)
+    fileprivate func select(_ id: UUID) {
+        window?.makeFirstResponder(self)
+        onSelect?(id)
+    }
+
+    fileprivate func beginDrag(_ id: UUID, event: NSEvent) {
+        select(id)
+        guard let point = points.first(where: { $0.id == id }) else { return }
+        let origin = position(point.celsius, point.percent)
+        let location = convert(event.locationInWindow, from: nil)
+        grabOffset = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        dragging = point
+        needsDisplay = true
+    }
+
+    fileprivate func drag(_ event: NSEvent, finished: Bool) {
+        guard let dragging, let point = points.first(where: { $0.id == dragging.id }) else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        let tx = (location.x - grabOffset.x - plot.minX) / plot.width
+        let ty = (plot.maxY - location.y + grabOffset.y) / plot.height
+        let celsius = FanCurveEditing.freeCelsius(
+            requested: minC + (maxC - minC) * tx, current: point.celsius,
+            occupied: points.filter { $0.id != point.id }.map(\.celsius)
         )
+        let percent = min(max((ty * 100).rounded(), 0), 100)
+        // 拖动时只预览，不把中间值下发给运行中的风扇。
+        if finished {
+            self.dragging = nil
+            onChange?(point.id, celsius, percent)
+        } else {
+            self.dragging = FanCurvePoint(id: point.id, celsius: celsius, percent: percent)
+        }
+        updateHandles()
+        needsDisplay = true
     }
 
-    /// 方向键和读屏微调：温度夹在相邻点之间，转速夹在 0…100。
-    private func nudge(_ point: FanCurvePoint, celsius: Double = 0, percent: Double = 0) {
-        let points = sortedPoints
-        guard let index = points.firstIndex(where: { $0.id == point.id }) else { return }
+    override func keyDown(with event: NSEvent) {
+        guard let selectedID, dragging == nil else { return super.keyDown(with: event) }
+        let step = event.modifierFlags.contains(.shift) ? 5.0 : 1.0
+        switch event.specialKey {
+        case .leftArrow: nudge(selectedID, celsius: -step)
+        case .rightArrow: nudge(selectedID, celsius: step)
+        case .upArrow: nudge(selectedID, percent: step)
+        case .downArrow: nudge(selectedID, percent: -step)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    fileprivate func nudge(_ id: UUID, celsius: Double = 0, percent: Double = 0) {
+        guard let index = points.firstIndex(where: { $0.id == id }) else { return }
+        let point = points[index]
         let range = FanCurveEditing.celsiusRange(in: points, at: index)
         let nextCelsius = min(max(point.celsius + celsius, range.lowerBound), range.upperBound)
         let nextPercent = min(max(point.percent + percent, 0), 100)
         guard nextCelsius != point.celsius || nextPercent != point.percent else { return }
-        onChange(point.id, nextCelsius, nextPercent)
+        onChange?(point.id, nextCelsius, nextPercent)
+    }
+}
+
+private final class CurveHandle: NSView {
+    let id: UUID
+    private var canvas: FanCurveCanvas? { superview as? FanCurveCanvas }
+    private var hovering = false
+
+    init(id: UUID) {
+        self.id = id
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        let actions = [("Raise temperature", 1.0, 0.0), ("Lower temperature", -1.0, 0.0),
+                       ("Raise fan speed", 0.0, 1.0), ("Lower fan speed", 0.0, -1.0)]
+        setAccessibilityCustomActions(actions.map { name, temperature, speed in
+            NSAccessibilityCustomAction(name: FanitoLocalization.string(name)) { [weak self] in
+                guard let canvas = self?.canvas else { return false }
+                canvas.select(id)
+                canvas.nudge(id, celsius: temperature, percent: speed)
+                return true
+            }
+        })
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func accessibilityPerformPress() -> Bool {
+        canvas?.select(id)
+        return true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        hypot(point.x - frame.midX, point.y - frame.midY) <= 14 ? self : nil
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func mouseDown(with event: NSEvent) { canvas?.beginDrag(id, event: event) }
+    override func mouseDragged(with event: NSEvent) { canvas?.drag(event, finished: false) }
+    override func mouseUp(with event: NSEvent) { canvas?.drag(event, finished: true) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ink = FanitoSettingsTheme.primaryText
+        if isAccessibilitySelected() {
+            ink.opacity(0.18).setFill()
+            NSBezierPath(ovalIn: bounds.insetBy(dx: 3, dy: 3)).fill()
+        }
+        let inset: CGFloat = hovering ? 8.5 : 9
+        ink.opacity(0.96).setFill()
+        NSBezierPath(ovalIn: bounds.insetBy(dx: inset, dy: inset)).fill()
+        NSColor.black.opacity(0.35).setStroke()
+        NSBezierPath(ovalIn: bounds.insetBy(dx: inset + 0.5, dy: inset + 0.5)).stroke()
     }
 }

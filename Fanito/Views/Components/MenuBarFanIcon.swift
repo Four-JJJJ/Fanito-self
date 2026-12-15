@@ -1,6 +1,6 @@
 import AppKit
 import Combine
-import SwiftUI
+import QuartzCore
 
 /// 菜单栏项目的静态图标：黑色模板图，由系统按菜单栏前景色着色。
 enum MenuBarIcon {
@@ -67,7 +67,7 @@ enum MenuBarFanSpeed {
 }
 
 /// 暂停菜单栏动画：屏幕休眠、会话切走、锁屏，以及系统开启「减少动态效果」
-final class MenuBarMotionPlayback: ObservableObject {
+final class MenuBarMotionPlayback {
     static let shared = MenuBarMotionPlayback()
 
     @Published private(set) var isPaused = false
@@ -125,25 +125,13 @@ enum MenuBarFanSurface {
     case preview, activeMenuBar, inactiveMenuBar
 }
 
-struct MenuBarFanOverlay: NSViewRepresentable {
-    let placement: MenuBarFanPlacement
-    let isPaused: Bool
-
-    func makeNSView(context: Context) -> MenuBarFanOverlayView {
-        MenuBarFanOverlayView()
-    }
-
-    func updateNSView(_ view: MenuBarFanOverlayView, context: Context) {
-        view.update(placement, isPaused: isPaused)
-    }
-}
-
 final class MenuBarFanOverlayView: NSView {
     private let rotor = MenuBarFanLayer()
     private var surface = MenuBarFanSurface.preview
 
     init() {
         super.init(frame: .zero)
+        setAccessibilityElement(false)
         wantsLayer = true
         layer?.addSublayer(rotor)
     }

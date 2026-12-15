@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 import os
 
 /// 面板里数值与文字的统一格式
@@ -163,8 +163,9 @@ nonisolated enum PanelFormat {
         return (value * factor).rounded() / factor
     }
 
-    static func rate(_ value: Double) -> String {
-        "\(FanitoByteFormatting.string(Int64(max(0, value)), style: .decimal, locale: locale))/s"
+    static func rate(_ value: Double, showPerSecond: Bool = true) -> String {
+        let bytes = FanitoByteFormatting.string(Int64(max(0, value)), style: .decimal, locale: locale)
+        return showPerSecond ? bytes + "/s" : bytes
     }
 
     /// 转速不加千分位，写成 2148
@@ -174,14 +175,5 @@ nonisolated enum PanelFormat {
 
     static func degrees(_ value: Double) -> String {
         "\(Int(value.rounded()))°"
-    }
-}
-
-/// 拖起来的块的近乎不透明填充
-struct PanelCellFill: ShapeStyle {
-    func resolve(in environment: EnvironmentValues) -> Color {
-        environment.colorScheme == .dark
-            ? Color(red: 0.2, green: 0.2, blue: 0.24).opacity(0.94)
-            : .white.opacity(0.96)
     }
 }

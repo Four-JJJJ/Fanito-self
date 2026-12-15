@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Fanito
 
@@ -98,6 +99,19 @@ final class FanControllerTests: XCTestCase {
 
         controller.selectAutomatic()
         XCTAssertEqual(defaults.string(forKey: FanPreferenceKey.lastMode), "automatic")
+    }
+
+    func testOutgoingApprovalCardCannotInstallService() throws {
+        service.status = .requiresApproval
+        let controller = makeController()
+        let card = FanServiceCard(controller: controller)
+        let open = try XCTUnwrap(card.subviews.compactMap { $0 as? PanelButton }.first)
+        XCTAssertEqual(card.state, .requiresApproval)
+        service.status = .notRegistered
+        controller.refreshServiceStatus()
+        open.performClick(nil)
+        XCTAssertEqual(controller.serviceState, .notInstalled)
+        XCTAssertFalse(service.openedSettings)
     }
 
     func testInstallationFailureThenApprovalDoesNotStartDeletedPreset() async throws {
@@ -223,6 +237,117 @@ final class FanControllerTests: XCTestCase {
     }
 
     // MARK: - 手动转速与预设存储
+
+    func testManualReadoutsAdjustTogetherOrSeparatelyWithoutChangingTheTimer() async throws {
+        let controller = try await makeReadyController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1, maximum: 6200)]))
+        controller.setManualPercent(100)
+        controller.automaticRestoreDuration = .never
+        controller.selectManual()
+        try await waitUntil { controller.activeMode == .manual }
+        let section = FanControlSection(fanController: controller)
+        defer { section.refresh(active: false) }
+        section.refresh(active: true)
+        let cards = section.subviews.compactMap { $0 as? FanReadoutCard }
+        let sliders = cards.flatMap(\.subviews).compactMap { $0 as? NSSlider }
+        XCTAssertEqual(sliders.map(\.doubleValue), [100, 100])
+        guard sliders.count == 2 else { return }
+        let link = try XCTUnwrap(section.subviews.compactMap { $0 as? PanelButton }.first)
+        XCTAssertFalse(link.isHidden)
+        let hitArea = link.frame
+        let linkedIcon = try XCTUnwrap(link.image)
+        XCTAssertEqual(hitArea.size, NSSize(width: 26, height: 26))
+        link.layoutSubtreeIfNeeded()
+        let face = try XCTUnwrap(link.subviews.first)
+        XCTAssertEqual(face.frame, link.bounds.insetBy(dx: 2, dy: 2))
+        XCTAssertFalse(link.plain)
+        XCTAssertEqual(link.pressScale, 1)
+        XCTAssertEqual(link.frame.midX, section.bounds.midX)
+        for slider in sliders {
+            XCTAssertFalse(slider.isHidden)
+            XCTAssertEqual(slider.numberOfTickMarks, 3)
+            XCTAssertFalse(slider.allowsTickMarkValuesOnly)
+            XCTAssertEqual(slider.convert(slider.bounds, to: section).midY, link.frame.midY)
+        }
+        func adjustRight(_ percent: Double) {
+            sliders[1].doubleValue = percent
+            sliders[1].sendAction(sliders[1].action, to: sliders[1].target)
+            section.refresh(active: true)
+        }
+        adjustRight(51)
+        try await waitUntil { self.helper.writes.last == [0: 3138, 1: 3750] }
+        XCTAssertEqual(sliders.map(\.doubleValue), [51, 51])
+        XCTAssertTrue(cards[0].accessibilityLabel()?.contains("51%") == true)
+        link.performClick(nil)
+        section.refresh(active: true)
+        XCTAssertFalse(controller.syncManualFans)
+        XCTAssertEqual(link.frame, hitArea)
+        XCTAssertEqual(link.image?.size, linkedIcon.size)
+        XCTAssertFalse(link.image === linkedIcon)
+        link.layoutSubtreeIfNeeded()
+        XCTAssertEqual(face.frame, link.bounds.insetBy(dx: 2, dy: 2))
+        XCTAssertFalse(link.plain)
+        adjustRight(0)
+        try await waitUntil { self.helper.writes.last == [0: 3138, 1: 1200] }
+        XCTAssertEqual(sliders.map(\.doubleValue), [51, 0])
+        link.performClick(nil)
+        section.refresh(active: true)
+        XCTAssertEqual(sliders.map(\.doubleValue), [51, 51])
+        try await waitUntil { !controller.isApplying }
+        controller.automaticRestoreDuration = .oneHour
+        let deadline = try XCTUnwrap(controller.handBackDeadline)
+        section.refresh(active: true)
+        XCTAssertEqual(controller.handBackDeadline, deadline)
+        XCTAssertEqual(section.subviews.compactMap { $0 as? PanelSegments }.count, 1)
+        controller.selectAutomatic()
+        section.refresh(active: true)
+        XCTAssertTrue(link.isHidden)
+        XCTAssertTrue(sliders.allSatisfy(\.isHidden))
+    }
+
+    func testManualDragPreviewsBothFansAndCommitsOnlyOnRelease() async throws {
+        let controller = try await makeReadyController()
+        let sample = snapshot(fans: [
+            FanUsage(index: 0, name: "Left fan", revolutionsPerMinute: 2000, minimumRPM: 1200, maximumRPM: 5000),
+            FanUsage(index: 1, name: "Right fan", revolutionsPerMinute: 2000, minimumRPM: 1200, maximumRPM: 6200)
+        ])
+        controller.update(with: sample)
+        controller.setManualPercent(100)
+        controller.selectManual()
+        try await waitUntil { controller.activeMode == .manual && !controller.isApplying }
+        let section = FanControlSection(fanController: controller)
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 160),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let host = try XCTUnwrap(window.contentView)
+        host.addSubview(section)
+        section.setFrameOrigin(NSPoint(x: 16, y: 16))
+        section.refresh(active: true)
+        defer { section.refresh(active: false) }
+        let cards = section.subviews.compactMap { $0 as? FanReadoutCard }
+        let sliders = cards.flatMap(\.subviews).compactMap { $0 as? NSSlider }
+        let slider = try XCTUnwrap(sliders.last)
+        host.layoutSubtreeIfNeeded()
+        let center = slider.convert(NSPoint(x: slider.bounds.midX, y: slider.bounds.midY), to: host)
+        XCTAssertTrue(host.hitTest(center) === slider)
+        let writes = helper.writes.count
+        func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            let point = slider.convert(NSPoint(x: x, y: slider.bounds.midY), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                    clickCount: 1, pressure: 1))
+        }
+        slider.mouseDown(with: try event(.leftMouseDown, x: slider.bounds.width - 1))
+        slider.mouseDragged(with: try event(.leftMouseDragged, x: slider.bounds.width / 2))
+        section.refresh(active: true)
+        XCTAssertEqual(sliders.map(\.doubleValue), [50, 50])
+        XCTAssertEqual(controller.manualPercent, 100)
+        XCTAssertEqual(helper.writes.count, writes)
+        XCTAssertTrue(cards.first?.accessibilityLabel()?.contains("3100") == true)
+        XCTAssertTrue(cards.last?.accessibilityLabel()?.contains("3700") == true)
+        slider.mouseUp(with: try event(.leftMouseUp, x: slider.bounds.width / 2))
+        try await waitUntil { self.helper.writes.last == [0: 3100, 1: 3700] }
+        XCTAssertEqual(helper.writes.count, writes + 1)
+    }
 
     func testIndependentSpeedsSurviveRelaunchAndResyncToFirstFan() async throws {
         let first = try await makeReadyController()

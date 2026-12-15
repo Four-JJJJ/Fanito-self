@@ -44,6 +44,10 @@ Monitoring works without the fan control service. Temperature, power and fan spe
 
 In **General**, choose light or dark mode, switch between English and Simplified Chinese, launch at login or set the refresh interval from 0.3 to 5 seconds. Fanito slows routine sampling when live views are closed.
 
+Settings use the macOS accent color. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
+
+In **General → Appearance → Font**, choose an installed text font for the menu bar reading, panel and settings pages. Choose **System font** to return to the default. macOS menus and dialogs keep their system font.
+
 ## Fan control on supported Macs
 
 Choose **Auto** to let macOS run the fans. To change fan speeds yourself, install the control service in **Settings → Fans**. If macOS requests approval, enable Fanito under **Login Items** in System Settings.
@@ -51,7 +55,7 @@ Choose **Auto** to let macOS run the fans. To change fan speeds yourself, instal
 If the previous service is enabled but refuses the connection after an update, Fanito tries to register the new service once. If the service remains unavailable, click **Reinstall** in **Settings → Fans**.
 
 - **Temperature curves.** Choose **Quiet**, **Balanced** or **Strong Cooling** in the panel. In **Fans**, drag points on a curve to change how quickly the fans speed up as temperatures rise. You can also create one custom preset.
-- **Manual control.** Adjust fans together or separately. Each slider starts at the fan’s minimum speed, so 0% can still mean the fan is spinning. Set a timer to return control to macOS after 15 minutes, 30 minutes or an hour, or leave the timer off.
+- **Manual control.** Select Manual, drag a fan speed bar and release to apply the percentage shown beside the fan name. Ticks mark 25%, 50% and 75%, with 1% adjustments down to the fan’s minimum speed at 0%. Click the lock between the bars to switch between linked and independent adjustments. Closing the lock applies the left fan’s percentage to both. In **Settings → Fans → Hand back to macOS**, choose 15 minutes, 30 minutes, 1 hour or Never.
 
 Fanito checks the active curve roughly every two seconds, even with a five-second panel refresh interval.
 
@@ -63,7 +67,7 @@ Fanito needs no account and collects no usage analytics. It stores preferences i
 
 ## Build and test
 
-Use Xcode 26.6 or later. Fanito uses SwiftUI and AppKit.
+Use Xcode 26.6 or later. Fanito uses AppKit and Core Animation, with native SwiftUI animations for numeric readings, button feedback, segment selection, and expanding or collapsing content. These transitions respect the macOS Reduce Motion setting.
 
 ```sh
 git clone https://github.com/Seaony/Fanito.git

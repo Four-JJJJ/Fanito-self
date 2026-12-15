@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Fanito
 
@@ -85,6 +86,137 @@ final class SystemMonitorTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    func testPanelClipsGlassAndDimmingAtTheSameCornersAfterResize() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("系统玻璃需要 macOS 26") }
+        start(ScriptedSampler([sample(0)]))
+        let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
+        let panel = FanitoPanel(monitor: monitor, fanController: controller,
+                                updates: UpdateController(bundle: Bundle(for: Self.self)), openSettings: {})
+        let root = try XCTUnwrap(panel.contentView)
+        let glass = try XCTUnwrap(root.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        let layer = try XCTUnwrap(root.layer)
+        XCTAssertTrue(layer.masksToBounds)
+        XCTAssertEqual(layer.cornerRadius, glass.cornerRadius)
+        XCTAssertEqual(glass.cornerRadius, 16)
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertTrue(panel.hasShadow)
+        for height in [728, 838, 560] {
+            panel.setContentSize(NSSize(width: 400, height: height))
+            root.layoutSubtreeIfNeeded()
+            XCTAssertEqual(glass.frame, root.bounds)
+            XCTAssertEqual(glass.contentView?.frame, glass.bounds)
+        }
+    }
+
+    func testServiceDisclosureMovesChartsAndReturnsToOriginalHeight() async throws {
+        start(ScriptedSampler([sample(0)]))
+        let service = FakeServiceManager()
+        let controller = FanController(helper: helper, serviceManager: service, defaults: defaults)
+        monitor.connect(controller)
+        monitor.setPanelVisible(true)
+        try await waitUntil { controller.serviceState == .ready && !controller.fans.isEmpty }
+        let content = ContentView(monitor: monitor, fanController: controller,
+                                  updates: UpdateController(bundle: Bundle(for: Self.self)), openSettings: {})
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 720),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.contentView = content
+        var heights: [CGFloat] = []
+        content.onResize = { heights.append($0) }
+        content.start(maxHeight: 1200)
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            content.stop()
+            monitor.setPanelVisible(false)
+        }
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let fans = try XCTUnwrap(document.subviews.compactMap { $0 as? FanControlSection }.first)
+        let chart = try XCTUnwrap(document.subviews.compactMap { $0 as? TemperatureSection }.first)
+        let initial = try XCTUnwrap(heights.last)
+        let startY = chart.frame.minY
+        service.status = .requiresApproval
+        controller.refreshServiceStatus()
+        try await waitUntil(timeout: 2) { chart.frame.minY == startY + 60 }
+        XCTAssertEqual(chart.frame.minY, fans.frame.maxY + 24.5)
+        XCTAssertEqual(heights.last, initial + 60)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertTrue(heights.contains { $0 > initial && $0 < initial + 60 })
+        }
+        service.status = .enabled
+        controller.refreshServiceStatus()
+        try await waitUntil(timeout: 2) { controller.serviceState == .ready && chart.frame.minY == startY }
+        XCTAssertEqual(heights.last, initial)
+    }
+
+    func testManualModeReusesSingleFanBarWithoutExpandingThePanel() async throws {
+        start(ScriptedSampler([sample(0)]))
+        let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
+        monitor.connect(controller)
+        monitor.setPanelVisible(true)
+        defer { monitor.setPanelVisible(false) }
+        try await waitUntil { controller.serviceState == .ready && !controller.fans.isEmpty }
+        let content = ContentView(monitor: monitor, fanController: controller,
+                                  updates: UpdateController(bundle: Bundle(for: Self.self)), openSettings: {})
+        content.start(maxHeight: 1200)
+        defer { content.stop() }
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let fans = try XCTUnwrap(document.subviews.compactMap { $0 as? FanControlSection }.first)
+        let chart = try XCTUnwrap(document.subviews.compactMap { $0 as? TemperatureSection }.first)
+        let startY = chart.frame.minY
+        controller.selectManual()
+        try await waitUntil { controller.activeMode == .manual && !controller.isApplying }
+        fans.refresh(active: true)
+        let row = try XCTUnwrap(fans.subviews.compactMap { $0 as? FanReadoutCard }.first)
+        let slider = try XCTUnwrap(row.subviews.compactMap { $0 as? NSSlider }.first)
+        XCTAssertFalse(slider.isHidden)
+        XCTAssertEqual(slider.frame.width, fans.frame.width)
+        XCTAssertTrue(fans.subviews.compactMap { $0 as? PanelButton }.allSatisfy(\.isHidden))
+        let modes = try XCTUnwrap(fans.subviews.compactMap { $0 as? PanelSegments }.first)
+        XCTAssertEqual(fans.frame.height, modes.frame.maxY)
+        XCTAssertLessThanOrEqual(chart.frame.minY, startY)
+        controller.selectAutomatic()
+        try await waitUntil { controller.activeMode == .automatic }
+        fans.refresh(active: true)
+        XCTAssertTrue(slider.isHidden)
+    }
+
+    func testNetworkReadoutKeepsBothRatesWhenUnitsChange() async throws {
+        var first = sample(0)
+        first.network.downloadBytesPerSecond = 38_000
+        first.network.uploadBytesPerSecond = 24_000
+        var second = sample(1)
+        second.network.downloadBytesPerSecond = 2_500_000
+        second.network.uploadBytesPerSecond = 12_000
+        start(ScriptedSampler([first, second]))
+        let block = SystemBlockView(id: .network, monitor: monitor)
+        for snapshot in [first, second] {
+            try await waitUntil { self.monitor.snapshot.date == snapshot.date }
+            block.refresh(active: true)
+            let expected = snapshot.date == first.date ? "↓ 38 KB  ↑ 24 KB" : "↓ 2.5 MB  ↑ 12 KB"
+            XCTAssertEqual(block.accessibilityValue() as? String, expected)
+            if snapshot.date == first.date { monitor.refresh() }
+        }
+    }
+
+    func testMenuBarRedrawsSameReadingAfterFontChange() async throws {
+        start(ScriptedSampler([sample(0)]))
+        try await waitUntil { self.monitor.snapshot.power.cpuTemperatureCelsius == 45 }
+        let original = FanitoFont.family
+        defer { FanitoFont.select(original, defaults: defaults) }
+        func reading() -> MenuBarStrip.Item {
+            MenuBarStrip.Item(.temperature, style: .iconValue, fanValue: .fastest, monitor: monitor, language: .english)
+        }
+        let before = reading()
+        XCTAssertEqual(before.value, "45°")
+        FanitoFont.select(original == "Menlo" ? "Helvetica Neue" : "Menlo", defaults: defaults)
+        let after = reading()
+        XCTAssertEqual(after.value, before.value)
+        XCTAssertFalse(after.hasSameImage(as: before))
+        XCTAssertTrue(after.hasSameImage(as: reading()))
     }
 
     func testSlowDisplayStillControlsFansWithoutPublishingExtraHistory() async throws {

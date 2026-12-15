@@ -1,228 +1,317 @@
-import SwiftUI
+import AppKit
 
-/// 「显示」页：菜单栏显示什么（风扇图标加转速、功耗或温度三选一），面板里放哪些系统区块。
-struct DisplaySettings: View {
-    @EnvironmentObject private var monitor: SystemMonitor
-    @Environment(\.locale) private var locale
-    @AppStorage(PreferenceKey.menuBarValue) private var shownValue = MenuBarValue.fanSpeed.rawValue
-    @AppStorage(PreferenceKey.menuBarStyle) private var style = MenuBarDisplayStyle.iconValue.rawValue
-    @AppStorage(PreferenceKey.menuBarFanValue) private var fanValue = MenuBarFanValue.fastest.rawValue
-    @AppStorage(PreferenceKey.panelBlockOrder) private var storedOrder = ""
-    @AppStorage(PreferenceKey.showCPU) private var showCPU = true
-    @AppStorage(PreferenceKey.showMemory) private var showMemory = true
-    @AppStorage(PreferenceKey.showGPU) private var showGPU = true
-    @AppStorage(PreferenceKey.showNetwork) private var showNetwork = true
-    @AppStorage(PreferenceKey.showStorage) private var showStorage = true
-    @AppStorage(PreferenceKey.showPower) private var showPower = true
+final class DisplaySettings: SettingsPage {
+    private struct Preferences: Equatable {
+        let shown: MenuBarValue
+        let style: MenuBarDisplayStyle
+        let fanValue: MenuBarFanValue
+        let order: [SystemBlockID]
+        let visible: Set<SystemBlockID>
 
-    private var shown: MenuBarValue { MenuBarValue(rawValue: shownValue) ?? .fanSpeed }
-    private var currentStyle: MenuBarDisplayStyle { MenuBarDisplayStyle(rawValue: style) ?? .iconValue }
-    private var currentFanValue: MenuBarFanValue { MenuBarFanValue(rawValue: fanValue) ?? .fastest }
+        var count: String { FanitoLocalization.format("Showing %d of %d", visible.count, order.count) }
 
-    var body: some View {
-        FanitoSettingsForm {
-            FanitoFormSection(title: localized("Menu bar")) {
-                MenuBarPreview(item: item(currentStyle), locale: locale)
-                FanitoSideRow(localized("Show")) {
-                    FanitoMenuPicker(
-                        title: localized("Show"),
-                        selection: Binding(get: { shown }, set: { shownValue = $0.rawValue }),
-                        options: MenuBarValue.allCases.map { ($0, $0.title(language: language)) }
-                    )
+        init(defaults: UserDefaults) {
+            shown = MenuBarValue(rawValue: defaults.string(forKey: PreferenceKey.menuBarValue) ?? "") ?? .fanSpeed
+            style = MenuBarDisplayStyle(rawValue: defaults.string(forKey: PreferenceKey.menuBarStyle) ?? "") ?? .iconValue
+            fanValue = MenuBarFanValue(rawValue: defaults.string(forKey: PreferenceKey.menuBarFanValue) ?? "") ?? .fastest
+            order = SystemBlockOrder.decode(defaults.string(forKey: PreferenceKey.panelBlockOrder) ?? "")
+            visible = Set(order.filter { defaults.object(forKey: $0.visibilityPreference) as? Bool ?? true })
+        }
+    }
+
+    private var preferences: Preferences?
+    private var preview: MenuBarPreview?
+    private var tiles: [DisplayStyleButton] = []
+    private var clock: Timer?
+    private var menuSection: FanitoFormSection?
+    private var showPicker: FanitoMenuPicker?
+    private var fanPicker: FanitoMenuPicker?
+    private var fanRow: FanitoSideRow?
+    private var blocks: SettingsGrid?
+    private var cells: [BlockCell] = []
+
+    override func didShow() {
+        clock?.invalidate()
+        preview?.updateClock()
+        let minute = floor(Date.now.timeIntervalSinceReferenceDate / 60) + 1
+        let timer = Timer(fire: Date(timeIntervalSinceReferenceDate: minute * 60), interval: 60, repeats: true) {
+            [weak self] _ in
+            MainActor.assumeIsolated { self?.preview?.updateClock() }
+        }
+        clock = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    override func didHide() {
+        clock?.invalidate()
+        clock = nil
+    }
+
+    override func refresh() {
+        refresh(defaults: .standard)
+    }
+
+    func refresh(defaults: UserDefaults) {
+        let settings = Preferences(defaults: defaults)
+        let language = FanitoLocalization.currentLanguage
+        func item(_ style: MenuBarDisplayStyle) -> MenuBarStrip.Item {
+            MenuBarStrip.Item(settings.shown, style: style, fanValue: settings.fanValue, monitor: monitor, language: language)
+        }
+
+        if let preview, let menu = menuSection, let fanRow, let blocks, let previous = preferences, previous.order == settings.order {
+            preview.update(item: item(settings.style))
+            for tile in tiles { tile.update(item: item(tile.option), selected: tile.option == settings.style) }
+            guard previous != settings else { return }
+            preferences = settings
+            showPicker?.updateSelection(MenuBarValue.allCases.firstIndex(of: settings.shown))
+            fanPicker?.updateSelection(MenuBarFanValue.allCases.firstIndex(of: settings.fanValue))
+            if previous.visible != settings.visible {
+                blocks.updateCount(settings.count)
+                for cell in cells { cell.update(isOn: settings.visible.contains(cell.id)) }
+            }
+            if (previous.shown == .fanSpeed) != (settings.shown == .fanSpeed) {
+                let show = settings.shown == .fanSpeed
+                fanRow.isHidden = false
+                updateLayout(animation: FanitoMotion.disclosure) {
+                    setFanRow(fanRow, in: menu, visible: show)
+                } completion: { [weak self] in
+                    fanRow.isHidden = self?.preferences?.shown != .fanSpeed
                 }
-                if shown == .fanSpeed {
-                    FanitoSideRow(localized("With several fans")) {
-                        FanitoMenuPicker(
-                            title: localized("With several fans"),
-                            selection: Binding(get: { currentFanValue }, set: { fanValue = $0.rawValue }),
-                            options: MenuBarFanValue.allCases.map { ($0, $0.title(language: language)) }
-                        )
-                    }
-                    .transition(FanitoMotion.disclosureTransition)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(localized("Display style"))
-                        .font(.system(size: 13))
-                    HStack(spacing: FanitoSettingsSpace.sm) {
-                        ForEach(MenuBarDisplayStyle.allCases, id: \.self, content: styleTile)
-                    }
-                }
-                .padding(.bottom, 6)
-            } footer: {
-                Text(localized("The fan icon spins with the real fan speed and stays still when the fans stop."))
             }
-            .fanitoAnimation(FanitoMotion.disclosure, value: shown)
-
-            VStack(alignment: .leading, spacing: FanitoSettingsSpace.sm) {
-                FanSectionHeader(title: localized("Panel blocks")) {
-                    Text(String(format: localized("Showing %d of %d"), visibleCount, SystemBlockID.allCases.count))
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                }
-                blockGrid
-                Text(localized("Same order as the panel. Drag blocks in the panel to rearrange them."))
-                    .font(.system(size: 12))
-                    .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, FanitoSettingsSpace.xs)
-            }
+            return
         }
-    }
-
-    // MARK: - 菜单栏
-
-    private func item(_ style: MenuBarDisplayStyle) -> MenuBarStrip.Item {
-        MenuBarStrip.Item(shown, style: style, fanValue: currentFanValue, monitor: monitor, language: language)
-    }
-
-    /// 显示方式：每种一张带预览的小卡，选中的描深边
-    private func styleTile(_ option: MenuBarDisplayStyle) -> some View {
-        let isSelected = option == currentStyle
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
-            style = option.rawValue
-        } label: {
-            VStack(spacing: FanitoSettingsSpace.sm) {
-                MenuBarStrip(item: item(option), playsFan: false)
-                    .frame(maxWidth: .infinity, minHeight: 26)
-                    .background(
-                        FanitoSettingsTheme.primaryText.opacity(0.05),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    )
-                Text(option.title(language: language))
-                    .font(.system(size: 12, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? FanitoSettingsTheme.primaryText : FanitoSettingsTheme.secondaryText)
-            }
-            .padding(.horizontal, FanitoSettingsSpace.sm)
-            .padding(.top, 10)
-            .padding(.bottom, FanitoSettingsSpace.sm)
-            .frame(maxWidth: .infinity)
-            .background(FanitoSettingsTheme.background, in: shape)
-            .overlay {
-                shape.strokeBorder(
-                    isSelected ? FanitoSettingsTheme.primaryText.opacity(0.55) : FanitoSettingsTheme.border,
-                    lineWidth: isSelected ? 1.5 : 0.5
-                )
-            }
-            .fanitoHoverHighlight(in: shape, onTop: true)
-            .contentShape(shape)
+        preferences = settings
+        let preview = MenuBarPreview(item: item(settings.style))
+        self.preview = preview
+        let show = FanitoLocalization.string("Show")
+        let picker = FanitoMenuPicker(
+            title: show, selection: settings.shown, options: MenuBarValue.allCases.map { ($0, $0.title(language: language)) }
+        ) { defaults.set($0.rawValue, forKey: PreferenceKey.menuBarValue) }
+        showPicker = picker
+        let fans = FanitoLocalization.string("With several fans")
+        let fanPicker = FanitoMenuPicker(
+            title: fans, selection: settings.fanValue,
+            options: MenuBarFanValue.allCases.map { ($0, $0.title(language: language)) }
+        ) { defaults.set($0.rawValue, forKey: PreferenceKey.menuBarFanValue) }
+        self.fanPicker = fanPicker
+        let fanRow = FanitoSideRow(fans, control: fanPicker)
+        self.fanRow = fanRow
+        let styleTitle = SettingsLabel(FanitoLocalization.string("Display style"))
+        let styles = NSView(frame: NSRect(x: 0, y: 0, width: 572, height: 6 + 68 + 10 + styleTitle.frame.height))
+        styleTitle.setFrameOrigin(NSPoint(x: -styleTitle.alignmentRectInsets.left, y: 84))
+        styles.addSubview(styleTitle)
+        tiles = MenuBarDisplayStyle.allCases.enumerated().map { index, option in
+            let tile = DisplayStyleButton(item: item(option), selected: option == settings.style)
+            tile.setFrameOrigin(NSPoint(x: CGFloat(index) * (tile.frame.width + 8), y: 6))
+            styles.addSubview(tile)
+            return tile
         }
-        .buttonStyle(.plain)
-        .fanitoPointingHand()
-        .accessibilityLabel(option.title(language: language))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    // MARK: - 面板区块
-
-    private var visibleCount: Int {
-        [showCPU, showMemory, showGPU, showNetwork, showStorage, showPower].filter { $0 }.count
-    }
-
-    /// 两列，顺序和面板里拖好的一致
-    private var blockGrid: some View {
-        let order = SystemBlockOrder.decode(storedOrder)
-        let rows = stride(from: 0, to: order.count, by: 2).map { Array(order[$0..<min($0 + 2, order.count)]) }
-        return VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                if index > 0 { FanitoSeparator() }
-                HStack(spacing: 0) {
-                    blockCell(row[0])
-                    Rectangle().fill(FanitoSettingsTheme.border).frame(width: 0.5)
-                    if row.count > 1 { blockCell(row[1]) } else { Color.clear.frame(maxWidth: .infinity) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
+        let menu = FanitoFormSection(
+            title: FanitoLocalization.string("Menu bar"), rows: [preview, FanitoSideRow(show, control: picker), fanRow, styles],
+            footer: FanitoLocalization.string("The fan icon spins with the real fan speed and stays still when the fans stop.")
+        )
+        menuSection = menu
+        if settings.shown != .fanSpeed {
+            fanRow.isHidden = true
+            setFanRow(fanRow, in: menu, visible: false)
         }
-        .fanitoCard(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        cells = settings.order.map { BlockCell($0, isOn: settings.visible.contains($0)) }
+        let blocks = SettingsGrid(
+            title: FanitoLocalization.string("Panel blocks"),
+            count: settings.count, cells: cells,
+            footer: FanitoLocalization.string("Same order as the panel. Drag blocks in the panel to rearrange them.")
+        )
+        self.blocks = blocks
+        setSections([menu, blocks])
     }
 
-    private func blockCell(_ id: SystemBlockID) -> some View {
-        let isOn = binding(for: id)
-        let color = isOn.wrappedValue ? FanitoSettingsTheme.primaryText : FanitoSettingsTheme.primaryText.opacity(0.42)
-        return Toggle(isOn: isOn) {
-            HStack(spacing: FanitoSettingsSpace.sm) {
-                Image(systemName: id.symbol)
-                    .font(.system(size: 13))
-                    .foregroundStyle(isOn.wrappedValue ? FanitoSettingsTheme.secondaryText : color)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text(blockTitle(id))
-                    .foregroundStyle(color)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func blockTitle(_ id: SystemBlockID) -> String {
-        let key: String = switch id {
-        case .cpu: "CPU"
-        case .memory: "Memory"
-        case .gpu: "GPU"
-        case .network: "Network"
-        case .storage: "Storage"
-        case .power: "Power"
-        }
-        return localized(key)
-    }
-
-    private func binding(for id: SystemBlockID) -> Binding<Bool> {
-        switch id {
-        case .cpu: $showCPU
-        case .memory: $showMemory
-        case .gpu: $showGPU
-        case .network: $showNetwork
-        case .storage: $showStorage
-        case .power: $showPower
-        }
-    }
-
-    // MARK: - 语言
-
-    private var language: AppLanguage { AppLanguage(rawValue: locale.identifier) ?? .english }
-
-    private func localized(_ key: String) -> String {
-        FanitoLocalization.string(key, language: language)
+    private func setFanRow(_ row: NSView, in section: FanitoFormSection, visible: Bool) {
+        FanitoMotion.applyDisclosure(row, shown: visible)
+        section.layoutRows(hiding: visible ? nil : row)
     }
 }
 
-/// 菜单栏预览：一条模拟菜单栏，右边是 Fanito 这一项加几个系统图标和时间
-private struct MenuBarPreview: View {
-    let item: MenuBarStrip.Item
-    let locale: Locale
+private final class BlockCell: NSView {
+    let id: SystemBlockID
+    private let label: SettingsLabel
+    private let icon = NSImageView(frame: NSRect(x: 14, y: 11, width: 18, height: 18))
+    private let toggle: FanitoSwitch
 
-    var body: some View {
-        HStack(spacing: 14) {
-            Spacer(minLength: 0)
-            MenuBarStrip(item: item)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(FanitoSettingsTheme.primaryText.opacity(0.2), lineWidth: 1)
-                }
-            Group {
-                Image(systemName: "wifi")
-                Image(systemName: "battery.100")
-                Image(systemName: "magnifyingglass")
-            }
-            .font(.system(size: 13))
-            .accessibilityHidden(true)
-            // 时间每分钟自己刷新，不靠读数变化带着重画
-            TimelineView(.everyMinute) { context in
-                Text(context.date.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute().locale(locale)))
-                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+    init(_ id: SystemBlockID, isOn: Bool) {
+        self.id = id
+        let key = id == .cpu || id == .gpu ? id.rawValue.uppercased() : id.rawValue.capitalized
+        let title = FanitoLocalization.string(key)
+        label = SettingsLabel(title)
+        toggle = FanitoSwitch(isOn: isOn) { UserDefaults.standard.set($0, forKey: id.visibilityPreference) }
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 40))
+        label.setFrameOrigin(NSPoint(x: 40 - label.alignmentRectInsets.left, y: bounds.midY - label.frame.height / 2))
+        addSubview(label)
+        icon.image = NSImage(systemSymbolName: id.symbol, accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+        addSubview(icon)
+        toggle.setAccessibilityLabel(title)
+        toggle.setFrameOrigin(NSPoint(x: 286 - toggle.frame.width + 5, y: bounds.midY - toggle.frame.height / 2))
+        addSubview(toggle)
+        update(isOn: isOn)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(isOn: Bool) {
+        let color = FanitoSettingsTheme.primaryText.opacity(isOn ? 1 : 0.42)
+        label.textColor = color
+        icon.contentTintColor = isOn ? FanitoSettingsTheme.secondaryText : color
+        toggle.state = isOn ? .on : .off
+    }
+}
+
+private final class MenuBarPreview: NSView {
+    private let strip: MenuBarStrip
+    private let time = SettingsLabel("", weight: .medium)
+    private var icons: [NSImageView] = []
+
+    init(item: MenuBarStrip.Item) {
+        strip = MenuBarStrip(item: item)
+        super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 42))
+        strip.contentTintColor = FanitoSettingsTheme.primaryText
+        addSubview(strip)
+        for symbol in ["magnifyingglass", "battery.100", "wifi"] {
+            let icon = NSImageView()
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+            icon.contentTintColor = FanitoSettingsTheme.primaryText
+            icon.sizeToFit()
+            addSubview(icon)
+            icons.append(icon)
+        }
+        time.font = .fanitoDigits(ofSize: 13, weight: .medium)
+        addSubview(time)
+        updateClock()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func updateClock() {
+        time.stringValue = Date.now.formatted(
+            .dateTime.month().day().weekday(.abbreviated).hour().minute().locale(FanitoLocalization.currentLanguage.locale)
+        )
+        time.sizeToFit()
+        var x = bounds.width - 12
+        for view in [time as NSView] + icons {
+            view.setFrameOrigin(NSPoint(x: x - view.frame.width, y: bounds.midY - view.frame.height / 2))
+            x = view.frame.minX - 14
+        }
+        placeStrip()
+    }
+
+    func update(item: MenuBarStrip.Item) {
+        let width = strip.frame.width
+        strip.update(item: item)
+        if width != strip.frame.width { placeStrip() }
+    }
+
+    private func placeStrip() {
+        strip.setFrameOrigin(NSPoint(x: (icons.last?.frame.minX ?? 0) - 21 - strip.frame.width, y: 13))
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        FanitoSettingsTheme.primaryText.opacity(0.05).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 6), xRadius: 8, yRadius: 8).fill()
+        FanitoSettingsTheme.primaryText.opacity(0.2).setStroke()
+        NSBezierPath(roundedRect: strip.frame.insetBy(dx: -6.5, dy: -2.5), xRadius: 5, yRadius: 5).stroke()
+    }
+}
+
+private final class DisplayStyleButton: SettingsButton {
+    override var isFlipped: Bool { true }
+    let option: MenuBarDisplayStyle
+    private let strip: MenuBarStrip
+    private var selected: Bool
+
+    init(item: MenuBarStrip.Item, selected: Bool) {
+        option = item.style
+        strip = MenuBarStrip(item: item, playsFan: false)
+        self.selected = selected
+        super.init(option.title(language: FanitoLocalization.currentLanguage),
+                   font: .fanito(ofSize: 12, weight: selected ? .medium : .regular),
+                   size: NSSize(width: (572 - 16) / 3, height: 68), cornerRadius: 10)
+        setAccessibilityLabel(title)
+        setAccessibilitySelected(selected)
+        onPress = { [option] in UserDefaults.standard.set(option.rawValue, forKey: PreferenceKey.menuBarStyle) }
+        strip.contentTintColor = FanitoSettingsTheme.primaryText
+        addSubview(strip)
+        update(item: item, selected: selected)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(item: MenuBarStrip.Item, selected: Bool) {
+        if selected != self.selected {
+            self.selected = selected
+            font = .fanito(ofSize: 12, weight: selected ? .medium : .regular)
+            setAccessibilitySelected(selected)
+            needsDisplay = true
+        }
+        strip.update(item: item)
+        strip.setFrameOrigin(NSPoint(x: (bounds.midX - strip.frame.width / 2).rounded(), y: 15))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let primary = FanitoSettingsTheme.primaryText
+        drawBackground(FanitoSettingsTheme.background, radius: 10)
+        let width: CGFloat = selected ? 1.5 : 0.5
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: width / 2, dy: width / 2), xRadius: 10, yRadius: 10)
+        (selected ? primary.opacity(0.55) : FanitoSettingsTheme.border).setStroke()
+        card.lineWidth = width
+        card.stroke()
+        primary.opacity(0.05).setFill()
+        NSBezierPath(roundedRect: NSRect(x: 8, y: 10, width: bounds.width - 16, height: 26), xRadius: 6, yRadius: 6).fill()
+        drawLabel(color: selected ? primary : FanitoSettingsTheme.secondaryText,
+                  symbol: nil, trailing: false, offset: 18)
+    }
+}
+
+/// 显示页的区块和提醒页的阈值都采用两列卡片。
+final class SettingsGrid: SettingsSectionView {
+    private var countLabel: SettingsLabel?
+
+    init(title: String, count: String? = nil, cells: [NSView], footer: String?, enabled: Bool = true) {
+        super.init(title: title, card: GridCard(frame: .zero))
+        if let count {
+            let label = SettingsLabel(count, size: 12, color: FanitoSettingsTheme.secondaryText)
+            label.font = .fanitoDigits(ofSize: 12, weight: .regular)
+            countLabel = label
+            addSubview(label)
+            updateCount(count)
+        }
+        card.alphaValue = enabled ? 1 : 0.45
+        let rowHeight = cells.first?.frame.height ?? 0
+        card.frame.size = NSSize(width: 600, height: CGFloat((cells.count + 1) / 2) * rowHeight)
+        for (index, cell) in cells.enumerated() {
+            cell.setFrameOrigin(NSPoint(x: CGFloat(index % 2) * 300, y: CGFloat(index / 2) * rowHeight))
+            card.addSubview(cell)
+        }
+        setFooter(footer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func updateCount(_ count: String) {
+        guard let label = countLabel else { return }
+        label.stringValue = count
+        label.sizeToFit()
+        label.setFrameOrigin(NSPoint(x: 596 - label.frame.width + label.alignmentRectInsets.right, y: 0))
+    }
+
+    private final class GridCard: SettingsCard {
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            FanitoSettingsTheme.border.setFill()
+            NSRect(x: bounds.midX, y: 0, width: 0.5, height: bounds.height).fill()
+            for cell in subviews where cell.frame.minX == 0 && cell.frame.minY > 0 {
+                NSRect(x: 0, y: cell.frame.minY, width: bounds.width, height: 0.5).fill()
             }
         }
-        .foregroundStyle(FanitoSettingsTheme.primaryText)
-        .padding(.horizontal, FanitoSettingsSpace.md)
-        .frame(height: 30)
-        .background(
-            FanitoSettingsTheme.primaryText.opacity(0.05),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .padding(.vertical, 6)
     }
 }

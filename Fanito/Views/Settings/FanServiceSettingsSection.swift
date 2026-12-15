@@ -1,147 +1,153 @@
 import AppKit
-import SwiftUI
 
-/// 风扇页顶部的控制服务提示：服务没装好时显示，铺一层底色、不加描边，不能关，报错也显示在这里。
-struct FanServiceNotice: View {
-    @EnvironmentObject private var fanController: FanController
-    /// 安装这类没有状态变化可看的操作，点下后短暂显示进行中。
-    @State private var busy = false
+/// 服务未就绪时固定提示，只有下发错误可以关闭。
+final class FanServiceNotice: NSView {
+    override var isFlipped: Bool { true }
+    private let isError: Bool
+    private let progress = NSProgressIndicator()
+    private var buttons: [FanitoFlatButton] = []
 
-    private var isError: Bool {
-        if case .unavailable = fanController.serviceState { return true }
-        return false
-    }
-
-    var body: some View {
-        let tint = isError ? FanitoSettingsTheme.error.opacity(0.1) : FanitoSettingsTheme.primaryText.opacity(0.06)
-        VStack(alignment: .leading, spacing: FanitoSettingsSpace.md) {
-            HStack(spacing: FanitoSettingsSpace.md) {
-                icon
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(FanitoSettingsTheme.primaryText)
-                    Text(detail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(isError ? FanitoSettingsTheme.error : FanitoSettingsTheme.secondaryText)
-                        .fanitoCopyMenu(detail, isEnabled: isError)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: FanitoSettingsSpace.md)
-                if busy { ProgressView().controlSize(.small) } else { action }
-            }
-            if let error = fanController.lastError {
-                FanControlErrorRow(message: error)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, FanitoSettingsSpace.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onChange(of: fanController.serviceState) { busy = false }
-        .onChange(of: fanController.lastError) { busy = false }
-    }
-
-    private var title: String {
-        switch fanController.serviceState {
-        case .checking: FanitoLocalization.string("Checking the control service…")
-        case .notInstalled: FanitoLocalization.string("Control service not installed")
-        case .requiresApproval: FanitoLocalization.string("Allow the control service in System Settings")
-        case .unavailable: FanitoLocalization.string("Control service unavailable")
-        case .ready: FanitoLocalization.string("Control service installed")
-        }
-    }
-
-    private var detail: String {
-        switch fanController.serviceState {
-        case .checking: FanitoLocalization.string("This only takes a moment.")
-        case .notInstalled: FanitoLocalization.string("Install it so Fanito can set fan speeds.")
-        case .requiresApproval:
-            FanitoLocalization.string("Turn on Fanito under Login Items in System Settings, then come back.")
-        case .unavailable(let reason): reason
-        case .ready: ""
-        }
-    }
-
-    private var icon: some View {
+    init(controller: FanController) {
+        let title: String
+        let detail: String
         let symbol: String
-        let color: Color
-        switch fanController.serviceState {
-        case .requiresApproval: (symbol, color) = ("exclamationmark.shield", FanitoSettingsTheme.primaryText)
-        case .unavailable: (symbol, color) = ("xmark.shield", FanitoSettingsTheme.error)
-        default: (symbol, color) = ("shield", FanitoSettingsTheme.primaryText)
+        let state = controller.serviceState
+        switch state {
+        case .checking:
+            title = FanitoLocalization.string("Checking the control service…")
+            detail = FanitoLocalization.string("This only takes a moment.")
+            symbol = "shield"
+        case .notInstalled:
+            title = FanitoLocalization.string("Control service not installed")
+            detail = FanitoLocalization.string("Install it so Fanito can set fan speeds.")
+            symbol = "shield"
+        case .requiresApproval:
+            title = FanitoLocalization.string("Allow the control service in System Settings")
+            detail = FanitoLocalization.string("Turn on Fanito under Login Items in System Settings, then come back.")
+            symbol = "exclamationmark.shield"
+        case .unavailable(let reason):
+            title = FanitoLocalization.string("Control service unavailable")
+            detail = reason
+            symbol = "xmark.shield"
+        case .ready:
+            title = ""
+            detail = ""
+            symbol = "shield"
         }
-        return ZStack {
-            Circle().fill(color.opacity(isError ? 0.12 : 0.08))
-            if fanController.serviceState == .checking {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: symbol)
-                    .font(.system(size: 15))
-                    .foregroundStyle(color)
+        if case .unavailable = state { isError = true } else { isError = false }
+        super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 0))
+
+        switch state {
+        case .notInstalled, .unavailable:
+            if isError {
+                buttons.append(FanitoFlatButton(FanitoLocalization.string("Check Again")) {
+                    controller.refreshServiceStatus()
+                })
             }
+            buttons.append(FanitoFlatButton(FanitoLocalization.string(isError ? "Reinstall" : "Install"), prominent: true) {
+                [weak self] in
+                self?.startBusy()
+                controller.installService()
+            })
+        case .requiresApproval:
+            buttons.append(FanitoFlatButton(FanitoLocalization.string("Open System Settings"), prominent: true) {
+                controller.openLoginItemsSettings()
+            })
+        case .checking, .ready: break
         }
-        .frame(width: 32, height: 32)
-        .accessibilityHidden(true)
+
+        let textWidth = 528 - buttons.reduce(0) { $0 + $1.frame.width + 8 } - 8
+        let heading = SettingsLabel(title, size: 13, weight: .semibold, width: textWidth)
+        let subheading = SettingsLabel(detail, size: 11, color: isError ? FanitoSettingsTheme.error : FanitoSettingsTheme.secondaryText,
+                                      width: textWidth)
+        if isError { subheading.enableCopy() }
+        let height = max(32, heading.frame.height + subheading.frame.height + 2)
+        let center = 12 + height / 2
+        heading.setFrameOrigin(NSPoint(x: 58, y: 12))
+        subheading.setFrameOrigin(NSPoint(x: 58, y: heading.frame.maxY + 2))
+        addSubview(heading)
+        addSubview(subheading)
+
+        var x: CGFloat = 586
+        for button in buttons.reversed() {
+            x -= button.frame.width
+            button.setFrameOrigin(NSPoint(x: x, y: center - 14))
+            addSubview(button)
+            x -= 8
+        }
+
+        progress.style = .spinning
+        progress.controlSize = .small
+        progress.frame = NSRect(x: state == .checking ? 22 : 570, y: center - 8, width: 16, height: 16)
+        progress.isDisplayedWhenStopped = false
+        addSubview(progress)
+        if state == .checking {
+            progress.startAnimation(nil)
+        } else {
+            let icon = NSImageView(frame: NSRect(x: 20, y: center - 10, width: 20, height: 20))
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+            icon.contentTintColor = isError ? FanitoSettingsTheme.error : FanitoSettingsTheme.primaryText
+            addSubview(icon)
+        }
+        frame.size.height = height + 24
+        if let error = controller.lastError {
+            let row = FanControlErrorRow(message: error, controller: controller)
+            row.setFrameOrigin(NSPoint(x: 14, y: bounds.height))
+            addSubview(row)
+            frame.size.height += row.frame.height + 12
+        }
     }
 
-    @ViewBuilder
-    private var action: some View {
-        switch fanController.serviceState {
-        case .checking, .ready:
-            EmptyView()
-        case .notInstalled:
-            Button(FanitoLocalization.string("Install")) {
-                startBusy()
-                fanController.installService()
-            }
-            .buttonStyle(FanitoFlatButtonStyle(prominent: true))
-        case .requiresApproval:
-            Button(FanitoLocalization.string("Open System Settings")) { fanController.openLoginItemsSettings() }
-                .buttonStyle(FanitoFlatButtonStyle(prominent: true))
-        case .unavailable:
-            HStack(spacing: FanitoSettingsSpace.sm) {
-                Button(FanitoLocalization.string("Check Again")) { fanController.refreshServiceStatus() }
-                    .buttonStyle(FanitoFlatButtonStyle())
-                Button(FanitoLocalization.string("Reinstall")) {
-                    startBusy()
-                    fanController.installService()
-                }
-                .buttonStyle(FanitoFlatButtonStyle(prominent: true))
-            }
-            .fixedSize()
-        }
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ink = isError ? FanitoSettingsTheme.error : FanitoSettingsTheme.primaryText
+        ink.opacity(isError ? 0.1 : 0.06).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
+        ink.opacity(isError ? 0.12 : 0.08).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 14, y: progress.frame.midY - 16, width: 32, height: 32)).fill()
     }
 
     private func startBusy() {
-        busy = true
-        // 状态和错误都没变化时也要收起进行中
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            busy = false
+        buttons.forEach { $0.isHidden = true }
+        progress.startAnimation(nil)
+        // 状态或错误变化会换掉整行；没有变化时在两秒后恢复操作。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.buttons.forEach { $0.isHidden = false }
+            self?.progress.stopAnimation(nil)
         }
     }
 }
 
-/// 下发、安装失败的原因（含错误码），右键可拷贝、可关闭。
-struct FanControlErrorRow: View {
-    let message: String
-    @EnvironmentObject private var fanController: FanController
+final class FanControlErrorRow: NSView {
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        HStack(alignment: .top, spacing: FanitoSettingsSpace.sm) {
-            Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(FanitoSettingsTheme.error)
-                .fanitoCopyMenu(message)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Button(action: { fanController.dismissError() }) {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(FanitoFlatButtonStyle(compact: true))
-            .help(FanitoLocalization.string("Dismiss"))
-            .accessibilityLabel(FanitoLocalization.string("Dismiss"))
-        }
+    init(message: String, controller: FanController) {
+        let label = SettingsLabel(message, size: 12, color: FanitoSettingsTheme.error, width: 534)
+        label.enableCopy()
+        super.init(frame: NSRect(x: 0, y: 0, width: 572, height: max(22, label.frame.height)))
+        addSubview(label)
+        let dismiss = FanitoFlatButton("", compact: true, symbol: "xmark") { controller.dismissError() }
+        dismiss.toolTip = FanitoLocalization.string("Dismiss")
+        dismiss.setAccessibilityLabel(dismiss.toolTip)
+        dismiss.frame.origin.x = 550
+        addSubview(dismiss)
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private extension SettingsLabel {
+    func enableCopy() {
+        let context = NSMenu()
+        let copy = context.addItem(withTitle: FanitoLocalization.string("Copy"), action: #selector(copyError), keyEquivalent: "")
+        copy.target = self
+        menu = context
+    }
+
+    @objc func copyError() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(stringValue, forType: .string)
     }
 }

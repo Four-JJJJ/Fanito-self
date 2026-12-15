@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import Foundation
 import os
-import SwiftUI
 
 /// 风扇控制的唯一入口：模式、预设、手动转速和「交还 macOS」。界面只读取这里的 `@Published` 状态并调用方法。
 ///
@@ -390,7 +389,7 @@ final class FanController: ObservableObject {
     func setShowsLiveData(_ shows: Bool) {
         guard showsLiveData != shows else { return }
         showsLiveData = shows
-        if shows { SystemMonitor.withoutAnimation { objectWillChange.send() } }
+        if shows { objectWillChange.send() }
     }
 
     private func liveDataWillChange() {

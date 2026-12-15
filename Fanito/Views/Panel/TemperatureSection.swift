@@ -1,12 +1,10 @@
-import SwiftUI
+import AppKit
 
 /// 温度图的时间范围
-private enum TemperatureRange: TimeInterval, CaseIterable, Identifiable {
+private enum TemperatureRange: TimeInterval, CaseIterable {
     case tenMinutes = 600
     case thirtyMinutes = 1800
     case oneHour = 3600
-
-    var id: TimeInterval { rawValue }
 
     var title: String {
         switch self {
@@ -18,10 +16,8 @@ private enum TemperatureRange: TimeInterval, CaseIterable, Identifiable {
 }
 
 /// 四条温度线用同一种灰，靠深浅、粗细和虚线区分
-private enum TemperatureSeries: CaseIterable, Identifiable {
+private enum TemperatureSeries: CaseIterable {
     case cpu, gpu, ssd, battery
-
-    var id: Self { self }
 
     var title: String {
         switch self {
@@ -65,21 +61,24 @@ private enum TemperatureSeries: CaseIterable, Identifiable {
         }
     }
 
-    var style: StrokeStyle {
-        StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
-    }
+    var color: NSColor { FanitoPalette.foreground.opacity(opacity) }
 
-    var color: Color { FanitoPalette.foreground.opacity(opacity) }
+    func stroke(_ path: CGPath, in context: CGContext) {
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(lineWidth)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setLineDash(phase: 0, lengths: dash)
+        context.addPath(path)
+        context.strokePath()
+    }
 }
 
-/// 按 (thermalRevision, range) 缓存单遍分桶结果，鼠标悬停或非温度变动时 0 次遍历 720 点
-private final class ThermalChartCache {
+private enum ThermalChart {
     struct Data {
         let start: Date
-        let end: Date
         let startLabel: String
         let middleLabel: String
-        let isEmptyWindow: Bool
         let lines: [(TemperatureSeries, [Double?])]
         let fans: [Double?]
         let fanPercents: [Double?]
@@ -91,10 +90,6 @@ private final class ThermalChartCache {
         let ticks: [Double]
     }
 
-    private var cachedRevision: UInt64 = .max
-    private var cachedRange: TemperatureRange?
-    private var cachedData: Data?
-
     private static let timeAxisFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -102,30 +97,8 @@ private final class ThermalChartCache {
         return formatter
     }()
 
-    func data(
-        history: [SystemMonitor.ThermalSample],
-        revision: UInt64,
-        range: TemperatureRange,
-        lineBinCount: Int,
-        fanColumnCount: Int
-    ) -> Data {
-        if let cachedData, cachedRevision == revision, cachedRange == range {
-            return cachedData
-        }
-        let computed = Self.build(
-            history: history,
-            range: range,
-            lineBinCount: lineBinCount,
-            fanColumnCount: fanColumnCount
-        )
-        cachedRevision = revision
-        cachedRange = range
-        cachedData = computed
-        return computed
-    }
-
     /// 单遍遍历历史样本同时完成 4 条温度线、风扇转速、风扇百分比、峰值、值域和坐标刻度计算
-    private static func build(
+    static func build(
         history: [SystemMonitor.ThermalSample],
         range: TemperatureRange,
         lineBinCount: Int,
@@ -152,7 +125,6 @@ private final class ThermalChartCache {
 
         var hasBattery = false
         var peak: Double?
-        var windowCount = 0
 
         let invWindow = 1.0 / windowDuration
         let lineScale = Double(lineBinCount)
@@ -162,7 +134,6 @@ private final class ThermalChartCache {
             if sample.battery != nil { hasBattery = true }
             let offset = sample.date.timeIntervalSince(start)
             guard offset >= 0 else { continue }
-            windowCount += 1
 
             if let p = sample.peak {
                 peak = peak.map { max($0, p) } ?? p
@@ -220,10 +191,8 @@ private final class ThermalChartCache {
 
         return Data(
             start: start,
-            end: end,
             startLabel: timeAxisFormatter.string(from: start),
             middleLabel: timeAxisFormatter.string(from: middle),
-            isEmptyWindow: windowCount == 0,
             lines: [(.cpu, cpuLine), (.gpu, gpuLine), (.ssd, ssdLine), (.battery, batLine)],
             fans: fanLine,
             fanPercents: fanPctLine,
@@ -257,221 +226,326 @@ private final class ThermalChartCache {
     }
 }
 
-struct TemperatureSection: View {
-    @EnvironmentObject private var monitor: SystemMonitor
-    @State private var range = TemperatureRange.tenMinutes
-    /// 选中段在各时间段之间滑动
-    @Namespace private var rangeSelection
-    /// 指针落在温度曲线上的离散桶号（同一桶内移动不触发重绘）
-    @State private var hoveredTempIndex: Int?
-    /// 指针指着的风扇柱
-    @State private var fanHover: Int?
-    @State private var cache = ThermalChartCache()
+final class TemperatureSection: NSView {
+    override var isFlipped: Bool { true }
 
+    private let monitor: SystemMonitor
+    private var range = TemperatureRange.tenMinutes
     private static let axisWidth: CGFloat = 30
     private static let plotHeight: CGFloat = 88
     private static let fanColumnCount = 48
     private static let lineBinCount = 120
+    private var plot: CGRect { CGRect(x: 0, y: 50, width: bounds.width - Self.axisWidth, height: Self.plotHeight) }
+    private var bars: CGRect { CGRect(x: 0, y: plot.maxY + 11, width: plot.width, height: 26) }
+    private var step: CGFloat { (plot.width + 2) / CGFloat(Self.fanColumnCount) }
 
-    var body: some View {
-        let history = monitor.thermalHistory
-        let chart = cache.data(
-            history: history,
-            revision: monitor.thermalRevision,
-            range: range,
-            lineBinCount: Self.lineBinCount,
-            fanColumnCount: Self.fanColumnCount
-        )
-        let latest = history.last
+    /// 仅在采样版本或区间变化时重新分桶，悬停不遍历历史。
+    private var chart: ThermalChart.Data?
+    private var revision: UInt64?
+    private var language: AppLanguage?
+    private let picker = PanelSegments(style: .range)
+    private let title = NSTextField(labelWithString: "")
+    private let peakLabel = NSTextField(labelWithString: "")
+    private let peakValue = NumericLabel(font: .fanitoDigits(ofSize: 12, weight: .semibold))
+    private let waitingLabel = NSTextField(labelWithString: "")
+    private let fansLabel = NSTextField(labelWithString: "")
+    private let legend = TemperatureSeries.allCases.map { _ in
+        (name: NSTextField(labelWithString: ""), value: NumericLabel(font: .fanitoDigits(ofSize: 12, weight: .semibold)))
+    }
+    private let tip = ChartTooltipView(frame: .zero)
+    private let cursor = ThermalCursor(frame: .zero)
+    private var hoveredTempIndex: Int?
+    private var fanHover: Int?
 
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(FanitoLocalization.string("Temperature"))
-                    .font(.system(size: 13, weight: .semibold))
-                if let peak = chart.peak {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(FanitoLocalization.string("Peak"))
-                            .foregroundStyle(FanitoPalette.foregroundSecondary)
-                        Text(PanelFormat.degrees(peak))
-                            .fontWeight(.semibold)
-                            .fanitoNumericTransition(Int(peak.rounded()))
-                    }
-                    .font(.system(size: 12))
-                    .monospacedDigit()
-                    .help(FanitoLocalization.string("Highest CPU, GPU, SSD or battery temperature in this time range."))
-                }
-                Spacer(minLength: 6)
-                rangePicker
-            }
-            .frame(minHeight: 24)
-
-            legend(latest: latest, hasBattery: chart.hasBattery)
-                .padding(.top, 6)
-
-            if chart.isEmptyWindow || (!chart.hasTemperature && !chart.hasFans) {
-                Text(FanitoLocalization.string("Waiting for sensors"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(FanitoPalette.foregroundTertiary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Self.plotHeight + 6 + 8 + 46)
-            } else {
-                if chart.hasTemperature {
-                    // 指到没数据的空档（睡眠、Fanito 没开）时不出竖线和浮层
-                    let hoverIndex = hoveredTempIndex.flatMap { index in
-                        chart.lines.contains { $0.1[index] != nil } ? index : nil
-                    }
-                    temperaturePlot(chart, hoverIndex: hoverIndex)
-                        .frame(height: Self.plotHeight + 6)
-                        .overlay {
-                            temperatureHoverLayer(index: hoverIndex) { index in
-                                temperatureTooltip(index: index, lines: chart.lines, start: chart.start, hasBattery: chart.hasBattery)
-                            }
-                        }
-                        .padding(.top, 2)
-                } else {
-                    Text(FanitoLocalization.string("Waiting for temperature readings"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(FanitoPalette.foregroundTertiary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Self.plotHeight + 6)
-                        .padding(.top, 2)
-                }
-                if chart.hasFans {
-                    fanPlot(chart.fanPercents, rpms: chart.fans, start: chart.start)
-                        .frame(height: 26)
-                        .padding(.top, 8)
-                }
-                timeAxis(startLabel: chart.startLabel, middleLabel: chart.middleLabel)
-                    .padding(.top, 4)
-            }
+    init(monitor: SystemMonitor) {
+        self.monitor = monitor
+        super.init(frame: CGRect(x: 0, y: 0, width: 368, height: 193))
+        wantsLayer = true
+        postsFrameChangedNotifications = true
+        title.font = .fanito(ofSize: 13, weight: .semibold)
+        title.textColor = FanitoPalette.foreground
+        peakLabel.font = .fanitoDigits(ofSize: 12, weight: .regular)
+        peakLabel.textColor = FanitoPalette.foregroundSecondary
+        waitingLabel.font = .fanito(ofSize: 11)
+        waitingLabel.textColor = FanitoPalette.foregroundTertiary
+        waitingLabel.alignment = .center
+        fansLabel.font = .fanito(ofSize: 10)
+        fansLabel.textColor = FanitoPalette.foregroundTertiary
+        addSubview(title)
+        addSubview(peakLabel)
+        addSubview(peakValue)
+        addSubview(waitingLabel)
+        addSubview(fansLabel)
+        addSubview(picker)
+        for pair in legend {
+            pair.name.font = peakLabel.font
+            pair.name.textColor = peakLabel.textColor
+            addSubview(pair.name)
+            addSubview(pair.value)
         }
-    }
-
-    // MARK: 时间范围
-
-    private var rangePicker: some View {
-        HStack(spacing: 4) {
-            ForEach(TemperatureRange.allCases) { option in
-                let selected = option == range
-                Button {
-                    range = option
-                } label: {
-                    rangeChip(option.title, selected: selected)
-                }
-                .buttonStyle(FanitoPressButtonStyle(scale: 0.96))
-            }
+        addSubview(cursor)
+        cursor.wantsLayer = true
+        cursor.isHidden = true
+        picker.onSelect = { [weak self] index in
+            guard let self else { return }
+            let option = TemperatureRange.allCases[index]
+            guard option != range else { return }
+            range = option
+            revision = nil
+            refresh(active: true)
         }
-        .fanitoAnimation(FanitoMotion.standard, value: range)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self, userInfo: nil
+        ))
+        refresh(active: true)
     }
 
-    /// 每段是一个磨砂小圆角矩形，选中段是浅一档的实心圆角矩形
-    private func rangeChip(_ title: String, selected: Bool) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: selected ? .semibold : .regular))
-            .foregroundStyle(selected ? FanitoPalette.foreground : FanitoPalette.foregroundSecondary)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background {
-                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(FanitoPalette.chip)
-                if selected {
-                    FanitoFrostedSelection(cornerRadius: 6)
-                        .matchedGeometryEffect(id: "range", in: rangeSelection)
-                }
-            }
-            .fanitoHoverHighlight(in: RoundedRectangle(cornerRadius: 6, style: .continuous), isEnabled: !selected)
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    // MARK: 图例
-
-    private func legend(latest: SystemMonitor.ThermalSample?, hasBattery: Bool) -> some View {
-        HStack(spacing: 14) {
-            ForEach(TemperatureSeries.allCases.filter { $0 != .battery || hasBattery }) { series in
-                let value = latest.flatMap(series.value)
-                HStack(spacing: 5) {
-                    Path { path in
-                        path.move(to: CGPoint(x: 1, y: 2))
-                        path.addLine(to: CGPoint(x: 13, y: 2))
-                    }
-                    .stroke(series.color, style: series.style)
-                    .frame(width: 14, height: 4)
-                    Text(series.title)
-                        .foregroundStyle(FanitoPalette.foregroundSecondary)
-                    Text(value.map(PanelFormat.degrees) ?? "—")
-                        .fontWeight(.semibold)
-                        .fanitoNumericTransition(value)
-                }
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .lineLimit(1)
-                .opacity(value == nil ? 0.45 : 1)
-            }
-            Spacer(minLength: 0)
+    func refresh(active: Bool) {
+        guard active else {
+            clearHover()
+            return
         }
-    }
-
-    // MARK: 温度折线
-
-    private func temperaturePlot(_ chart: ThermalChartCache.Data, hoverIndex: Int?) -> some View {
-        let domain = chart.domain
-        let ticks = chart.ticks
-        let lines = chart.lines
-        return GeometryReader { proxy in
-            let plot = CGRect(
-                x: 0,
-                y: 3,
-                width: max(1, proxy.size.width - Self.axisWidth),
-                height: Self.plotHeight
+        let localized = FanitoLocalization.currentLanguage
+        guard revision != monitor.thermalRevision || language != localized else { return }
+        if revision == nil || language != localized { updateTitles() }
+        if revision != monitor.thermalRevision {
+            chart = ThermalChart.build(
+                history: monitor.thermalHistory, range: range,
+                lineBinCount: Self.lineBinCount, fanColumnCount: Self.fanColumnCount
             )
-            ZStack(alignment: .topLeading) {
-                // 网格线、4 条平滑折线与终点圆点合并在单个 Canvas 里绘制
-                Canvas { context, _ in
-                    for tick in ticks {
-                        let y = Self.yPosition(tick, domain: domain, in: plot)
-                        var grid = Path()
-                        grid.move(to: CGPoint(x: plot.minX, y: y))
-                        grid.addLine(to: CGPoint(x: plot.maxX, y: y))
-                        context.stroke(grid, with: .color(FanitoPalette.line), lineWidth: 1)
-                    }
-                    // 先画淡的，CPU 最后画在最上面
-                    for (series, values) in lines.reversed() {
-                        let runs = Self.points(values, domain: domain, in: plot)
-                        guard !runs.isEmpty else { continue }
-                        context.stroke(Self.smoothPath(runs), with: .color(series.color), style: series.style)
-                    }
-                    if let last = lines[0].1.last, let value = last {
-                        let y = Self.yPosition(value, domain: domain, in: plot)
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: plot.maxX - 3, y: y - 3, width: 6, height: 6)),
-                            with: .color(TemperatureSeries.cpu.color)
-                        )
-                    }
-                    if let hoverIndex {
-                        let x = plot.minX + CGFloat(hoverIndex) / CGFloat(Self.lineBinCount - 1) * plot.width
-                        for (series, values) in lines {
-                            if values.indices.contains(hoverIndex), let value = values[hoverIndex] {
-                                let y = Self.yPosition(value, domain: domain, in: plot)
-                                context.fill(
-                                    Path(ellipseIn: CGRect(x: x - 3, y: y - 3, width: 6, height: 6)),
-                                    with: .color(series.color)
-                                )
-                            }
-                        }
-                    }
-                }
-                ForEach(ticks, id: \.self) { tick in
-                    let y = Self.yPosition(tick, domain: domain, in: plot)
-                    Text(PanelFormat.degrees(tick))
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(FanitoPalette.foregroundTertiary)
-                        .lineLimit(1)
-                        .frame(width: Self.axisWidth - 4, alignment: .leading)
-                        .position(x: plot.maxX + 4 + (Self.axisWidth - 4) / 2, y: y)
-                }
+            revision = monitor.thermalRevision
+        }
+        guard let chart else { return }
+        language = localized
+        let isWaiting = !chart.hasTemperature && !chart.hasFans
+        let height = isWaiting ? 193 : (chart.hasFans ? bars.maxY : plot.maxY + 3) + 16
+        if frame.height != height { setFrameSize(NSSize(width: frame.width, height: height)) }
+        fansLabel.isHidden = !chart.hasFans
+        waitingLabel.isHidden = chart.hasTemperature
+        if !chart.hasTemperature {
+            waitingLabel.stringValue = FanitoLocalization.string(chart.hasFans ? "Waiting for temperature readings" : "Waiting for sensors")
+            let y = chart.hasFans ? plot.midY : (45 + bounds.height) / 2
+            waitingLabel.frame = CGRect(x: 0, y: y - 7, width: bounds.width, height: 14)
+        }
+        peakLabel.isHidden = chart.peak == nil
+        peakValue.isHidden = chart.peak == nil
+        if let peak = chart.peak {
+            peakValue.setNumericText(PanelFormat.degrees(peak))
+            place(peakValue, x: peakLabel.frame.maxX - 2 + 4, centerY: 12.5)
+        }
+        updateLegend(latest: monitor.thermalHistory.last, hasBattery: chart.hasBattery)
+        updateHover()
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        cursor.needsDisplay = true
+    }
+
+    private func updateTitles() {
+        title.stringValue = FanitoLocalization.string("Temperature")
+        peakLabel.stringValue = FanitoLocalization.string("Peak")
+        peakLabel.toolTip = FanitoLocalization.string("Highest CPU, GPU, SSD or battery temperature in this time range.")
+        peakValue.toolTip = peakLabel.toolTip
+        fansLabel.stringValue = FanitoLocalization.string("Fans")
+        title.sizeToFit()
+        peakLabel.sizeToFit()
+        fansLabel.sizeToFit()
+        let titleEnd = place(title, x: 0, centerY: 12)
+        place(peakLabel, x: titleEnd + 8, centerY: 12.5)
+        place(fansLabel, x: plot.maxX + 4, centerY: bars.midY)
+        for (index, series) in TemperatureSeries.allCases.enumerated() {
+            legend[index].name.stringValue = series.title
+            legend[index].name.sizeToFit()
+        }
+        let options = TemperatureRange.allCases
+        picker.update(titles: options.map(\.title), selected: options.firstIndex(of: range) ?? 0)
+        picker.setFrameOrigin(CGPoint(x: bounds.width - picker.frame.width, y: 1))
+    }
+
+    private func updateLegend(latest: SystemMonitor.ThermalSample?, hasBattery: Bool) {
+        var itemWidths: CGFloat = 0
+        for (index, series) in TemperatureSeries.allCases.enumerated() {
+            let (name, value) = legend[index]
+            name.isHidden = series == .battery && !hasBattery
+            value.isHidden = name.isHidden
+            guard !name.isHidden else { continue }
+            let degrees = latest.flatMap(series.value)
+            value.setNumericText(degrees.map(PanelFormat.degrees) ?? "—")
+            name.alphaValue = degrees == nil ? 0.45 : 1
+            value.alphaValue = name.alphaValue
+            itemWidths += 14 + 5 + (name.frame.width - 4) + 5 + (value.frame.width - 4)
+        }
+        let gap = min(14, floor((bounds.width - itemWidths) / (hasBattery ? 3 : 2)))
+        var x: CGFloat = 0
+        for (name, value) in legend where !name.isHidden {
+            let nameEnd = place(name, x: x + 19, centerY: 37.5)
+            x = place(value, x: nameEnd + 5, centerY: 37.5) + gap
+        }
+    }
+
+    /// NSTextField 左右各有 2pt 内边距，间距按可见文字边缘计算。
+    @discardableResult
+    private func place(_ label: NSView, x: CGFloat, centerY: CGFloat) -> CGFloat {
+        label.setFrameOrigin(CGPoint(x: x - 2, y: centerY - label.frame.height / 2))
+        return label.frame.maxX - 2
+    }
+
+    // MARK: 温度曲线与风扇转速柱
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let chart, let context = NSGraphicsContext.current?.cgContext else { return }
+        if dirtyRect.minY < plot.maxY + 6 {
+            context.saveGState()
+            for (index, series) in TemperatureSeries.allCases.enumerated() {
+                let name = legend[index].name
+                guard !name.isHidden else { continue }
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: name.frame.minX - 16, y: name.frame.midY))
+                path.addLine(to: CGPoint(x: name.frame.minX - 4, y: name.frame.midY))
+                context.setAlpha(name.alphaValue)
+                series.stroke(path, in: context)
+            }
+            context.restoreGState()
+            if chart.hasTemperature {
+                drawTemperature(chart, in: context)
             }
         }
-        .accessibilityElement()
-        .accessibilityLabel(FanitoLocalization.string("Temperature"))
+        if chart.hasFans, dirtyRect.intersects(bars) {
+            drawFans(chart.fanPercents, in: context)
+        }
+        if chart.hasTemperature || chart.hasFans {
+            let y = bounds.maxY - 6
+            drawText(chart.startLabel, x: 0, y: y)
+            drawText(chart.middleLabel, x: plot.midX, y: y, anchor: 0.5)
+            drawText(FanitoLocalization.string("Now"), x: plot.maxX, y: y, anchor: 1)
+        }
+    }
+
+    private func drawText(_ text: String, x: CGFloat, y: CGFloat, anchor: CGFloat = 0) {
+        let string = NSAttributedString(string: text, attributes: [
+            .font: NSFont.fanitoDigits(ofSize: 10, weight: .regular),
+            .foregroundColor: FanitoPalette.foregroundTertiary
+        ])
+        let extent = string.size()
+        string.draw(at: CGPoint(x: x - anchor * extent.width, y: y - extent.height / 2))
+    }
+
+    private func drawTemperature(_ chart: ThermalChart.Data, in context: CGContext) {
+        context.saveGState()
+        context.setStrokeColor(FanitoPalette.line.cgColor)
+        context.setLineWidth(1)
+        for tick in chart.ticks {
+            let y = Self.yPosition(tick, domain: chart.domain, in: plot)
+            context.move(to: CGPoint(x: 0, y: y))
+            context.addLine(to: CGPoint(x: plot.maxX, y: y))
+        }
+        context.strokePath()
+        for tick in chart.ticks {
+            let y = Self.yPosition(tick, domain: chart.domain, in: plot)
+            drawText(PanelFormat.degrees(tick), x: plot.maxX + 4, y: y)
+        }
+        // 淡色先画，CPU 留在最上层
+        for (series, values) in chart.lines.reversed() {
+            let runs = Self.points(values, domain: chart.domain, in: plot)
+            if !runs.isEmpty { series.stroke(Self.smoothPath(runs), in: context) }
+        }
+        if let last = chart.lines[0].1.last, let value = last {
+            let y = Self.yPosition(value, domain: chart.domain, in: plot)
+            context.setFillColor(TemperatureSeries.cpu.color.cgColor)
+            context.fillEllipse(in: CGRect(x: plot.maxX - 3, y: y - 3, width: 6, height: 6))
+        }
+        context.restoreGState()
+    }
+
+    private func drawFans(_ values: [Double?], in context: CGContext) {
+        let highlighted = fanHover.flatMap { values[$0] == nil ? nil : $0 }
+        for (index, percent) in values.enumerated() {
+            guard let percent else { continue }
+            let fraction = min(1, max(0, percent / 100))
+            let height = max(2, fraction * bars.height)
+            let rect = CGRect(x: CGFloat(index) * step, y: bars.maxY - height, width: step - 2, height: height)
+            let opacity = index == highlighted ? 1 : (0.2 + 0.72 * fraction) * (highlighted == nil ? 1 : 0.45)
+            context.setFillColor(FanitoPalette.foreground.opacity(opacity).cgColor)
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+            context.fillPath()
+        }
+    }
+
+    // MARK: 悬停
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { clearHover() }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard let chart else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        var temp: Int?
+        var fan: Int?
+        if chart.hasTemperature, (plot.minY - 3...plot.maxY + 3).contains(location.y) {
+            temp = Int((min(1, max(0, location.x / plot.width)) * CGFloat(Self.lineBinCount - 1)).rounded())
+        } else if chart.hasFans, bars.contains(location) {
+            fan = min(Self.fanColumnCount - 1, Int(location.x / step))
+        }
+        guard temp != hoveredTempIndex || fan != fanHover else { return }
+        if fan != fanHover { setNeedsDisplay(bars) }
+        hoveredTempIndex = temp
+        fanHover = fan
+        updateHover()
+    }
+
+    private func clearHover() {
+        if fanHover != nil { setNeedsDisplay(bars) }
+        hoveredTempIndex = nil
+        fanHover = nil
+        cursor.isHidden = true
+        tip.removeFromSuperview()
+    }
+
+    private func updateHover() {
+        guard let chart else { return }
+        if let index = hoveredTempIndex, chart.lines.contains(where: { $0.1[index] != nil }) {
+            let x = CGFloat(index) / CGFloat(Self.lineBinCount - 1) * plot.width
+            cursor.frame = CGRect(x: x - 3, y: plot.minY - 3, width: 6, height: plot.height + 6)
+            cursor.dots = chart.lines.compactMap { series, values in
+                guard let value = values[index] else { return nil }
+                return (Self.yPosition(value, domain: chart.domain, in: plot) - cursor.frame.minY, series.color)
+            }
+            cursor.isHidden = false
+            let time = chart.start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(Self.lineBinCount))
+            let rows = chart.lines.filter { $0.0 != .battery || chart.hasBattery }.map { series, values in
+                ChartTooltip.Row(name: series.title, value: values[index].map(PanelFormat.degrees) ?? "—")
+            }
+            let tooltip = ChartTooltip(title: ChartTooltip.time(time), rows: rows)
+            tip.show(tooltip, in: self, at: CGPoint(x: x, y: plot.maxY), width: plot.width)
+            let origin = x < plot.midX ? x + 8 : x - tip.frame.width - 8
+            tip.setFrameOrigin(CGPoint(x: origin, y: plot.minY + 1))
+            return
+        }
+        cursor.isHidden = true
+        if let index = fanHover, let percent = chart.fanPercents[index] {
+            let time = chart.start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(Self.fanColumnCount))
+            let tooltip = ChartTooltip(title: ChartTooltip.time(time), rows: [
+                .init(name: FanitoLocalization.string("Fans"), value: Self.fanTooltipValue(rpm: chart.fans[index], percent: percent))
+            ])
+            let point = CGPoint(x: CGFloat(index) * step + (step - 2) / 2, y: bars.minY)
+            tip.show(tooltip, in: self, at: point, width: plot.width)
+        } else {
+            // 空档不出浮层，保留指针位置，下一次采样填入后可直接显示。
+            tip.removeFromSuperview()
+        }
+    }
+
+    /// 浮层写「2148 rpm · 20%」
+    private static func fanTooltipValue(rpm: Double?, percent: Double?) -> String {
+        [rpm.map { "\(PanelFormat.rpm($0)) rpm" }, percent.map(PanelFormat.percent)]
+            .compactMap { $0 }
+            .joined(separator: " · ")
     }
 
     /// 把一条序列拆成连续的点段；缺得太久（睡眠、重启）就断开
@@ -494,152 +568,6 @@ struct TemperatureSection: View {
         return runs
     }
 
-    // MARK: 风扇转速柱
-
-    /// values 是每根柱的百分比（0…100），rpms 是同一时段的平均转速，只用在浮层里
-    private func fanPlot(_ values: [Double?], rpms: [Double?], start: Date) -> some View {
-        GeometryReader { proxy in
-            let plotWidth = max(1, proxy.size.width - Self.axisWidth)
-            let gap: CGFloat = 2
-            let barWidth = (plotWidth - gap * CGFloat(values.count - 1)) / CGFloat(values.count)
-            // 空档没有柱子，不出浮层
-            let hoverIndex = fanHover.flatMap { values[$0] == nil ? nil : $0 }
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                    .frame(width: plotWidth)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            let index = min(values.count - 1, max(0, Int(location.x / (barWidth + gap))))
-                            if index != fanHover { fanHover = index }
-                        case .ended:
-                            fanHover = nil
-                        }
-                    }
-                Canvas { context, size in
-                    let height = size.height
-                    for index in values.indices {
-                        guard let value = values[index] else { continue }
-                        let fraction = min(1, max(0, value / 100))
-                        let barHeight = max(2, fraction * height)
-                        let rect = CGRect(
-                            x: CGFloat(index) * (barWidth + gap),
-                            y: height - barHeight,
-                            width: barWidth,
-                            height: barHeight
-                        )
-                        let opacity = index == hoverIndex
-                            ? 1.0
-                            : (0.2 + 0.72 * fraction) * (hoverIndex == nil ? 1.0 : 0.45)
-                        context.fill(
-                            Path(roundedRect: rect, cornerRadius: 1.5, style: .continuous),
-                            with: .color(FanitoPalette.foreground.opacity(opacity))
-                        )
-                    }
-                }
-                .allowsHitTesting(false)
-                Text(FanitoLocalization.string("Fans"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(FanitoPalette.foregroundTertiary)
-                    .lineLimit(1)
-                    .frame(width: Self.axisWidth - 4, alignment: .leading)
-                    .position(x: plotWidth + 4 + (Self.axisWidth - 4) / 2, y: proxy.size.height / 2)
-                    .allowsHitTesting(false)
-            }
-            .chartTooltip(
-                hoverIndex.map { index in
-                    let time = start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(values.count))
-                    return ChartTooltip(title: ChartTooltip.time(time), rows: [
-                        .init(name: FanitoLocalization.string("Fans"),
-                              value: Self.fanTooltipValue(rpm: rpms[index], percent: values[index])),
-                    ])
-                },
-                at: hoverIndex.map { CGFloat($0) * (barWidth + gap) + barWidth / 2 } ?? 0,
-                width: plotWidth
-            )
-        }
-        .onDisappear { fanHover = nil }
-        .accessibilityElement()
-        .accessibilityLabel(FanitoLocalization.string("Fans"))
-    }
-
-    /// 浮层写「2148 rpm · 20%」
-    private static func fanTooltipValue(rpm: Double?, percent: Double?) -> String {
-        [rpm.map { "\(PanelFormat.rpm($0)) rpm" }, percent.map(PanelFormat.percent)]
-            .compactMap { $0 }
-            .joined(separator: " · ")
-    }
-
-    // MARK: 悬停
-
-    /// 盖在温度曲线上的感应层：竖线只在曲线区，浮层放在竖线旁边、不出绘图区
-    private func temperatureHoverLayer(index: Int?, tooltip: @escaping (Int) -> ChartTooltip) -> some View {
-        GeometryReader { proxy in
-            let plotWidth = max(1, proxy.size.width - Self.axisWidth)
-            Color.clear
-                .contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let location):
-                        let fraction = min(1, max(0, location.x / plotWidth))
-                        let binIndex = Int((fraction * CGFloat(Self.lineBinCount - 1)).rounded())
-                        if hoveredTempIndex != binIndex { hoveredTempIndex = binIndex }
-                    case .ended:
-                        if hoveredTempIndex != nil { hoveredTempIndex = nil }
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if let index {
-                        let x = CGFloat(index) / CGFloat(Self.lineBinCount - 1) * plotWidth
-                        // 竖线在左半边时浮层放右边，反之放左边
-                        let onRight = x < plotWidth / 2
-                        ZStack(alignment: .topLeading) {
-                            Rectangle()
-                                .fill(FanitoPalette.foregroundTertiary.opacity(0.7))
-                                .frame(width: 1, height: Self.plotHeight)
-                                .offset(x: x - 0.5, y: 3)
-                            tooltip(index)
-                                .frame(maxWidth: .infinity, alignment: onRight ? .leading : .trailing)
-                                .padding(onRight ? .leading : .trailing, onRight ? x + 8 : proxy.size.width - x + 8)
-                                .padding(.top, 4)
-                        }
-                        .allowsHitTesting(false)
-                    }
-                }
-        }
-        .onDisappear { hoveredTempIndex = nil }
-    }
-
-    private func temperatureTooltip(
-        index: Int,
-        lines: [(TemperatureSeries, [Double?])],
-        start: Date,
-        hasBattery: Bool
-    ) -> ChartTooltip {
-        let time = start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(Self.lineBinCount))
-        let rows = lines.filter { $0.0 != .battery || hasBattery }.map { series, values in
-            ChartTooltip.Row(
-                name: series.title,
-                value: values.indices.contains(index) ? values[index].map(PanelFormat.degrees) ?? "—" : "—"
-            )
-        }
-        return ChartTooltip(title: ChartTooltip.time(time), rows: rows)
-    }
-
-    private func timeAxis(startLabel: String, middleLabel: String) -> some View {
-        HStack {
-            Text(startLabel)
-            Spacer()
-            Text(middleLabel)
-            Spacer()
-            Text(FanitoLocalization.string("Now"))
-        }
-        .font(.system(size: 10).monospacedDigit())
-        .foregroundStyle(FanitoPalette.foregroundTertiary)
-        .padding(.trailing, Self.axisWidth)
-    }
-
     // MARK: 坐标与曲线
 
     private static func yPosition(_ value: Double, domain: ClosedRange<Double>, in plot: CGRect) -> CGFloat {
@@ -649,8 +577,8 @@ struct TemperatureSection: View {
     }
 
     /// 每一段用 Catmull-Rom 转成贝塞尔曲线，让折线更平滑
-    private static func smoothPath(_ runs: [[CGPoint]]) -> Path {
-        var path = Path()
+    private static func smoothPath(_ runs: [[CGPoint]]) -> CGPath {
+        let path = CGMutablePath()
         for run in runs {
             guard let first = run.first else { continue }
             path.move(to: first)
@@ -671,5 +599,24 @@ struct TemperatureSection: View {
             }
         }
         return path
+    }
+}
+
+/// 指针沿曲线移动时只更新这 6pt 宽的标记层，不反复重画四条折线。
+private final class ThermalCursor: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    var dots: [(CGFloat, NSColor)] = [] {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        for (y, color) in dots {
+            color.setFill()
+            NSBezierPath(ovalIn: CGRect(x: 0, y: y - 3, width: 6, height: 6)).fill()
+        }
+        FanitoPalette.foregroundTertiary.opacity(0.7).setFill()
+        CGRect(x: 2.5, y: 3, width: 1, height: bounds.height - 6).fill()
     }
 }

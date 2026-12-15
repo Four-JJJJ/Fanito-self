@@ -1,5 +1,4 @@
-import SwiftUI
-import UniformTypeIdentifiers
+import AppKit
 
 /// 系统区里可拖动的块
 enum SystemBlockID: String, CaseIterable, Identifiable {
@@ -33,171 +32,134 @@ enum SystemBlockOrder {
     }
 }
 
-/// 两列排布：两个块一行，同一行等高
-private struct SystemBlockLayout: Layout {
-    var spacing: CGFloat = 8
-
-    private func rows(_ subviews: Subviews) -> [[Int]] {
-        stride(from: 0, to: subviews.count, by: 2).map { Array($0..<min($0 + 2, subviews.count)) }
-    }
-
-    private func rowHeight(_ row: [Int], subviews: Subviews, width: CGFloat) -> CGFloat {
-        row.map { subviews[$0].sizeThatFits(ProposedViewSize(width: width, height: nil)).height }.max() ?? 0
-    }
-
-    private func cellWidth(total: CGFloat) -> CGFloat {
-        (total - spacing) / 2
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let total = proposal.width ?? 368
-        let rows = rows(subviews)
-        let heights = rows.map { rowHeight($0, subviews: subviews, width: cellWidth(total: total)) }
-        let height = heights.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
-        return CGSize(width: total, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        let cellWidth = cellWidth(total: bounds.width)
-        for row in rows(subviews) {
-            let height = rowHeight(row, subviews: subviews, width: cellWidth)
-            for (column, index) in row.enumerated() {
-                subviews[index].place(
-                    at: CGPoint(x: bounds.minX + CGFloat(column) * (cellWidth + spacing), y: y),
-                    anchor: .topLeading,
-                    proposal: ProposedViewSize(width: cellWidth, height: height)
-                )
-            }
-            y += height + spacing
+extension SystemBlockID {
+    var visibilityPreference: String {
+        switch self {
+        case .cpu: PreferenceKey.showCPU
+        case .memory: PreferenceKey.showMemory
+        case .gpu: PreferenceKey.showGPU
+        case .network: PreferenceKey.showNetwork
+        case .storage: PreferenceKey.showStorage
+        case .power: PreferenceKey.showPower
         }
     }
 }
 
-/// 拖动时：进入别的块就把被拖的块挪到那里（预览）；在块区里松手才保存
-private struct SystemBlockDropDelegate: DropDelegate {
-    let target: SystemBlockID?
-    let dragging: SystemBlockID?
-    let move: (SystemBlockID, SystemBlockID) -> Void
-    let commit: () -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let dragging, let target, dragging != target else { return }
-        move(dragging, target)
+/// 各块内缩 12pt，外框向两侧扩同样的距离，让图表与面板内容对齐。
+final class SystemSection: NSView, NSDraggingSource {
+    override var isFlipped: Bool { true }
+    private static let dragType = NSPasteboard.PasteboardType("com.seaony.Fanito.system-block")
+    private var blocks: [SystemBlockID: SystemBlockView] = [:]
+    private var dragging: SystemBlockID?
+    private var dragOrder: [SystemBlockID]?
+    private var active = false
+    private var storedOrder: [SystemBlockID] {
+        SystemBlockOrder.decode(UserDefaults.standard.string(forKey: PreferenceKey.panelBlockOrder) ?? "")
     }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+    init(monitor: SystemMonitor) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 368, height: 0))
+        wantsLayer = true
+        clipsToBounds = false
+        registerForDraggedTypes([Self.dragType])
+        for id in SystemBlockID.allCases {
+            let block = SystemBlockView(id: id, monitor: monitor)
+            addSubview(block)
+            blocks[id] = block
+        }
     }
 
-    func performDrop(info: DropInfo) -> Bool {
-        commit()
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refresh(active: Bool) {
+        self.active = active
+        if !active {
+            dragging = nil
+            dragOrder = nil
+        }
+        reflow()
+        for block in blocks.values {
+            block.refresh(active: active && !block.isHidden && block.id != dragging)
+        }
+    }
+
+    private func reflow(animated: Bool = false) {
+        let visible = (dragOrder ?? storedOrder).filter {
+            UserDefaults.standard.object(forKey: $0.visibilityPreference) as? Bool ?? true
+        }
+        let spacing: CGFloat = 8
+        let height = SystemBlockView.height
+        let width = (bounds.width + 24 - spacing) / 2
+        let rows = (visible.count + 1) / 2
+        let totalHeight = CGFloat(rows) * (height + spacing)
+        if frame.height != totalHeight { setFrameSize(NSSize(width: bounds.width, height: totalHeight)) }
+        for (id, block) in blocks {
+            guard let index = visible.firstIndex(of: id) else {
+                block.isHidden = true
+                continue
+            }
+            block.isHidden = false
+            block.ghost = id == dragging
+            let next = NSRect(x: CGFloat(index % 2) * (width + spacing) - 12,
+                              y: CGFloat(index / 2) * (height + spacing) + spacing, width: width, height: height)
+            guard next != block.frame else { continue }
+            let origin = block.layer?.presentation()?.frame.origin ?? block.frame.origin
+            block.frame = next
+            guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { continue }
+            let slide = CASpringAnimation(keyPath: "position")
+            slide.isAdditive = true
+            slide.fromValue = NSValue(point: NSPoint(x: origin.x - next.minX, y: origin.y - next.minY))
+            slide.toValue = NSValue(point: .zero)
+            slide.stiffness = 158
+            slide.damping = 23
+            slide.duration = 0.5
+            block.layer?.add(slide, forKey: "reorder")
+        }
+    }
+
+    func beginDrag(_ block: SystemBlockView, event: NSEvent) {
+        guard active, dragging == nil, let preview = block.dragImage() else { return }
+        let item = NSPasteboardItem()
+        item.setString(block.id.rawValue, forType: Self.dragType)
+        let drag = NSDraggingItem(pasteboardWriter: item)
+        drag.setDraggingFrame(block.frame, contents: preview)
+        dragging = block.id
+        dragOrder = storedOrder
+        for other in blocks.values { other.clearHover() }
+        reflow()
+        beginDraggingSession(with: [drag], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let dragging, var order = dragOrder, let source = order.firstIndex(of: dragging) else { return [] }
+        let point = convert(sender.draggingLocation, from: nil)
+        if let target = blocks.values.first(where: { !$0.isHidden && $0.frame.contains(point) }),
+           let index = order.firstIndex(of: target.id), index != source {
+            order.remove(at: source)
+            order.insert(dragging, at: index)
+            dragOrder = order
+            reflow(animated: true)
+        }
+        return .move
+    }
+
+    /// 仅在本区松手时持久化。拖到外面或按 Esc 都会收到 ended 回调。
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let dragOrder else { return false }
+        UserDefaults.standard.set(SystemBlockOrder.encode(dragOrder), forKey: PreferenceKey.panelBlockOrder)
         return true
     }
-}
 
-/// 系统区：直接放在面板上、可拖动排序的两列块，没有卡片
-struct SystemSection: View {
-    @EnvironmentObject private var monitor: SystemMonitor
-    @AppStorage(PreferenceKey.panelBlockOrder) private var storedOrder = ""
-    @AppStorage(PreferenceKey.showCPU) private var showCPU = true
-    @AppStorage(PreferenceKey.showMemory) private var showMemory = true
-    @AppStorage(PreferenceKey.showGPU) private var showGPU = true
-    @AppStorage(PreferenceKey.showNetwork) private var showNetwork = true
-    @AppStorage(PreferenceKey.showStorage) private var showStorage = true
-    @AppStorage(PreferenceKey.showPower) private var showPower = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragging: SystemBlockID?
-    /// 拖动中的预览顺序：放下才写回，取消就丢掉
-    @State private var dragOrder: [SystemBlockID]?
-
-    private var order: [SystemBlockID] {
-        dragOrder ?? SystemBlockOrder.decode(storedOrder)
-    }
-
-    private var visibleBlocks: [SystemBlockID] {
-        let visible: Set<SystemBlockID> = Set(SystemBlockID.allCases.filter { id in
-            switch id {
-            case .cpu: showCPU
-            case .memory: showMemory
-            case .gpu: showGPU
-            case .network: showNetwork
-            case .storage: showStorage
-            case .power: showPower
-            }
-        })
-        return order.filter { visible.contains($0) }
-    }
-
-    var body: some View {
-        let blocks = visibleBlocks
-        if blocks.isEmpty {
-            EmptyView()
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                SystemBlockLayout(spacing: 8) {
-                    ForEach(blocks) { id in
-                        SystemBlockView(id: id, monitor: monitor, isGhost: dragging == id)
-                            .onDrag {
-                                dragging = id
-                                dragOrder = SystemBlockOrder.decode(storedOrder)
-                                return NSItemProvider(object: id.rawValue as NSString)
-                            } preview: {
-                                SystemBlockView(id: id, monitor: monitor, isGhost: false, isLifted: true)
-                                    .frame(width: Self.liftedWidth)
-                            }
-                            .onDrop(
-                                of: [.text],
-                                delegate: SystemBlockDropDelegate(target: id, dragging: dragging, move: move, commit: commitDrag)
-                            )
-                    }
-                }
-                // 块自带 12 的内边距，往外扩 12 让文字和面板其他内容左右对齐
-                .padding(.horizontal, -12)
-                .onDrop(
-                    of: [.text],
-                    delegate: SystemBlockDropDelegate(target: nil, dragging: dragging, move: move, commit: commitDrag)
-                )
-                .padding(.top, 8)
-            }
-            // 拖到外面松手或按 Esc 取消时系统不会回调，用鼠标按键状态收尾，顺序退回拖动前
-            .onChange(of: monitor.snapshot.date) {
-                if dragging != nil, NSEvent.pressedMouseButtons & 1 == 0 {
-                    cancelDrag()
-                }
-            }
-        }
-    }
-
-    /// 拖动预览的宽度：块区宽 392（面板 400 - 左右边距 32 + 两侧外扩 24），一块是一半减间距
-    private static let liftedWidth: CGFloat = (392 - 8) / 2
-
-    /// 拖过别的块时只改预览顺序
-    private func move(_ source: SystemBlockID, _ target: SystemBlockID) {
-        var blocks = order
-        guard let from = blocks.firstIndex(of: source), let to = blocks.firstIndex(of: target) else { return }
-        blocks.move(fromOffsets: IndexSet(integer: from), toOffset: from < to ? to + 1 : to)
-        reflow { dragOrder = blocks }
-    }
-
-    /// 在块区里放下：保存预览顺序
-    private func commitDrag() {
-        if let dragOrder { storedOrder = SystemBlockOrder.encode(dragOrder) }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        dragging = nil
         dragOrder = nil
-        dragging = nil
-    }
-
-    /// 取消拖动：丢掉预览，退回原顺序
-    private func cancelDrag() {
-        dragging = nil
-        reflow { dragOrder = nil }
-    }
-
-    private func reflow(_ change: () -> Void) {
-        if reduceMotion {
-            change()
-        } else {
-            withAnimation(FanitoMotion.dashboardReflow, change)
-        }
+        reflow(animated: true)
+        refresh(active: active)
     }
 }

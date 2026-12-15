@@ -11,18 +11,16 @@ enum FanitoSettingsTheme {
     static let secondaryText = adaptive(light: 0x616166, dark: 0xA8A8AD, lightHighContrast: 0x3E3E42, darkHighContrast: 0xD4D4D8)
     static let controlProminent = adaptive(light: 0xD2D2CF, dark: 0x4A4A4F, lightHighContrast: 0xC4C4C0, darkHighContrast: 0x56565B)
     static let actionText = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF, lightHighContrast: 0xFFFFFF, darkHighContrast: 0x000000)
-    static let actionHover = adaptive(light: 0x2466D4, dark: 0x2466D4, lightHighContrast: 0x184FAE, darkHighContrast: 0x8AB8FF)
-    static let actionPressed = adaptive(light: 0x1F5BC0, dark: 0x1F5BC0, lightHighContrast: 0x14449A, darkHighContrast: 0xA6C8FF)
     static let disabledText = adaptive(light: 0x505055, dark: 0xB4B4B9, lightHighContrast: 0x2E2E32, darkHighContrast: 0xDCDCE0)
     static let disabledSurface = adaptive(light: 0xE6E6E4, dark: 0x2F2F32, lightHighContrast: 0xE0E0DE, darkHighContrast: 0x2C2C2F)
     static let error = adaptive(light: 0xB4232A, dark: 0xFF7B72, lightHighContrast: 0x7A141A, darkHighContrast: 0xFFA39C)
-    static let accent = FanitoPalette.green
-    static let focus = FanitoPalette.green
+    static let accent = NSColor.controlAccentColor
+    static let focus = NSColor.keyboardFocusIndicatorColor
 
     private static func adaptive(
         light: UInt32, dark: UInt32, lightHighContrast: UInt32, darkHighContrast: UInt32
-    ) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
             let match = appearance.bestMatch(from: [
                 .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua
             ])
@@ -38,282 +36,381 @@ enum FanitoSettingsTheme {
                 blue: CGFloat(hex & 0xFF) / 255,
                 alpha: 1
             )
-        })
+        }
     }
 }
 
-enum FanitoSettingsSpace {
-    static let xs: CGFloat = 4
-    static let sm: CGFloat = 8
-    static let md: CGFloat = 12
-    static let lg: CGFloat = 16
-    static let xl: CGFloat = 20
-    static let section: CGFloat = 32
-}
-
-struct FanitoFormSection<Content: View, Footer: View>: View {
-    var title: String?
-    let content: Content
-    let footer: Footer
-
-    init(
-        title: String? = nil,
-        @ViewBuilder content: () -> Content,
-        @ViewBuilder footer: () -> Footer
-    ) {
-        self.title = title
-        self.content = content()
-        self.footer = footer()
+final class SettingsLabel: NSTextField {
+    init(_ text: String, size: CGFloat = 13, weight: NSFont.Weight = .regular,
+         color: NSColor = FanitoSettingsTheme.primaryText, width: CGFloat? = nil) {
+        super.init(frame: .zero)
+        isBezeled = false
+        drawsBackground = false
+        isEditable = false
+        isSelectable = false
+        font = .fanito(ofSize: size, weight: weight)
+        textColor = color
+        stringValue = text
+        if let width {
+            lineBreakMode = .byWordWrapping
+            maximumNumberOfLines = 0
+            preferredMaxLayoutWidth = width
+            frame.size = NSSize(width: width, height: ceil(fittingSize.height))
+        } else {
+            usesSingleLineMode = true
+            sizeToFit()
+        }
     }
 
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        VStack(alignment: .leading, spacing: FanitoSettingsSpace.sm) {
-            if let title {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                    .padding(.horizontal, FanitoSettingsSpace.xs)
+    required init?(coder: NSCoder) { nil }
+}
+
+class SettingsCard: NSView {
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 10, yRadius: 10)
+        FanitoSettingsTheme.surface.setFill()
+        path.fill()
+        FanitoSettingsTheme.border.setStroke()
+        path.lineWidth = 0.5
+        path.stroke()
+    }
+}
+
+class SettingsSectionView: NSView {
+    override var isFlipped: Bool { true }
+    let card: SettingsCard
+    private var note: SettingsLabel?
+    private(set) var targetHeight: CGFloat = 0
+
+    init(title: String?, card: SettingsCard) {
+        self.card = card
+        super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 0))
+        if let title {
+            let header = SettingsLabel(title, size: 12, weight: .semibold, color: FanitoSettingsTheme.secondaryText)
+            header.frame.origin.x = 4 - header.alignmentRectInsets.left
+            addSubview(header)
+            card.frame.origin.y = header.frame.maxY + 8
+        }
+        addSubview(card)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setFooter(_ text: String?, color: NSColor = FanitoSettingsTheme.secondaryText) {
+        if note?.stringValue != text {
+            let old = note
+            note = text.map { SettingsLabel($0, size: 12, color: color, width: 592) }
+            if let note {
+                note.frame.origin = NSPoint(x: 4 - note.alignmentRectInsets.left, y: card.frame.maxY + 8)
+                addSubview(note)
             }
-            Group(subviews: content) { rows in
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        row.frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, FanitoSettingsSpace.sm)
-                        if index < rows.count - 1 {
-                            FanitoSeparator().padding(.horizontal, 14)
-                        }
-                    }
+            if window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                note?.alphaValue = 0
+                NSAnimationContext.animate(FanitoMotion.standard) {
+                    old?.alphaValue = 0
+                    note?.alphaValue = 1
+                } completion: {
+                    old?.removeFromSuperview()
                 }
-            }
-            .fanitoCard(in: shape)
-            footer.font(.system(size: 12))
-                .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, FanitoSettingsSpace.xs)
-        }
-    }
-}
-
-extension FanitoFormSection where Footer == EmptyView {
-    init(title: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title: title, content: content, footer: { EmptyView() })
-    }
-}
-
-struct FanitoSideRow<Label: View, Control: View>: View {
-    let label: Label
-    let control: Control
-
-    init(@ViewBuilder control: () -> Control, @ViewBuilder label: () -> Label) {
-        self.label = label()
-        self.control = control()
-    }
-
-    var body: some View {
-        HStack(spacing: FanitoSettingsSpace.md) {
-            label.font(.system(size: 13))
-                .foregroundStyle(FanitoSettingsTheme.primaryText)
-            Spacer(minLength: 0)
-            control
-        }
-    }
-}
-
-extension FanitoSideRow where Label == Text {
-    init(_ title: String, @ViewBuilder control: () -> Control) {
-        self.init(control: control) { Text(title) }
-    }
-}
-
-struct FanitoSettingsRowLabel: View {
-    let title: String
-    let detail: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(FanitoSettingsTheme.secondaryText.opacity(0.97))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-struct FanitoFormSwitchStyle: ToggleStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: FanitoSettingsSpace.lg) {
-            configuration.label.font(.system(size: 13))
-                .foregroundStyle(FanitoSettingsTheme.primaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(isOn: configuration.$isOn) { configuration.label }
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.small)
-                .fanitoHoverHighlight(in: Capsule(), isEnabled: isEnabled, outset: 3)
-                .fanitoPointingHand(isEnabled)
-        }
-    }
-}
-
-struct FanitoMenuPicker<Value: Hashable>: View {
-    let title: String
-    @Binding var selection: Value
-    let options: [(value: Value, title: String)]
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        let currentTitle = options.first { $0.value == selection }?.title ?? ""
-        Menu {
-            Picker(title, selection: $selection) {
-                ForEach(options, id: \.value) { option in
-                    Text(option.title).tag(option.value)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            // 菜单选项用系统样式，否则表单开关样式会让选项失去动作。
-            .toggleStyle(.automatic)
-        } label: {
-            Text(currentTitle)
-        }
-        .menuStyle(.button)
-        .buttonStyle(FanitoMenuPickerButtonStyle())
-        .menuIndicator(.hidden)
-        .fixedSize(horizontal: false, vertical: true)
-        .fanitoPointingHand(isEnabled)
-        .accessibilityLabel(title)
-        .accessibilityValue(currentTitle)
-    }
-}
-
-private struct FanitoMenuPickerButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.isFocused) private var isFocused
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 4)
-        HStack(spacing: FanitoSettingsSpace.xs) {
-            configuration.label
-                .font(.system(size: 13))
-                .foregroundStyle(isEnabled ? FanitoSettingsTheme.primaryText : FanitoSettingsTheme.disabledText)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(FanitoSettingsTheme.secondaryText.opacity(0.75))
-                .accessibilityHidden(true)
-        }
-        .frame(minHeight: 22)
-        .background {
-            if isEnabled && (hovering || configuration.isPressed) {
-                shape.fill(FanitoSettingsTheme.primaryText.opacity(configuration.isPressed ? 0.12 : 0.06))
-                    .padding(.horizontal, -4)
-            }
-        }
-        .overlay {
-            if isFocused {
-                shape.strokeBorder(FanitoSettingsTheme.focus, lineWidth: 2)
-                    .padding(.horizontal, -4)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-    }
-}
-
-struct FanitoSeparator: View {
-    var body: some View {
-        Rectangle().fill(FanitoSettingsTheme.border)
-            .frame(height: 0.5)
-            .accessibilityHidden(true)
-    }
-}
-
-struct FanitoFlatButtonStyle: ButtonStyle {
-    var prominent = false
-    var compact = false
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 6 : 7, style: .continuous)
-        return configuration.label
-            .font(.system(size: compact ? 11 : 13, weight: prominent ? .semibold : .medium))
-            .padding(.horizontal, compact ? 0 : 14)
-            .frame(width: compact ? 22 : nil, height: compact ? 22 : nil)
-            .frame(minHeight: compact ? nil : 28)
-            .foregroundStyle(foreground(configuration))
-            .background(background(configuration), in: shape)
-            .overlay { shape.fill(FanitoSettingsTheme.primaryText.opacity(overlayOpacity(configuration))) }
-            .overlay {
-                shape.strokeBorder(isFocused ? FanitoSettingsTheme.focus : .clear, lineWidth: 2)
-            }
-            .contentShape(shape)
-            .fanitoPointingHand(isEnabled)
-            .offset(y: configuration.isPressed && isEnabled && !reduceMotion ? 1 : 0)
-            .onHover { hovering = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovering)
-    }
-
-    private func background(_ configuration: Configuration) -> Color {
-        guard isEnabled else { return FanitoSettingsTheme.disabledSurface }
-        return prominent ? FanitoSettingsTheme.controlProminent : FanitoSettingsTheme.controlFill
-    }
-
-    private func overlayOpacity(_ configuration: Configuration) -> Double {
-        guard isEnabled else { return 0 }
-        if configuration.isPressed { return 0.12 }
-        return hovering ? 0.06 : 0
-    }
-
-    private func foreground(_ configuration: Configuration) -> Color {
-        if !isEnabled { return FanitoSettingsTheme.disabledText }
-        return configuration.role == .destructive ? FanitoSettingsTheme.error : FanitoSettingsTheme.primaryText
-    }
-}
-
-struct FanitoSettingsForm<Content: View>: View {
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: FanitoSettingsSpace.xl) { content }
-            .padding(.horizontal, FanitoSettingsSpace.xl)
-            .padding(.vertical, FanitoSettingsSpace.lg)
-            .toggleStyle(FanitoFormSwitchStyle())
-            .controlSize(.regular)
-            .fanitoSettingsPageTop()
-            .fixedSize(horizontal: false, vertical: true)
-            .background(FanitoSettingsTheme.background)
-    }
-}
-
-extension View {
-    func fanitoSettingsPageTop() -> some View {
-        Group {
-            if #available(macOS 26, *) {
-                scrollEdgeEffectHidden(true, for: .top)
             } else {
-                self
+                old?.removeFromSuperview()
             }
         }
-            .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
-            .overlay(alignment: .top) { FanitoSeparator() }
+        layoutFooter(cardHeight: card.frame.height)
+    }
+
+    func layoutFooter(cardHeight: CGFloat) {
+        // AppKit 弹簧动画期间 frame 仍是中间值，后续区块必须按最终高度排版。
+        let bottom = card.frame.minY + cardHeight
+        note?.frame.origin.y = bottom + 8
+        targetHeight = bottom + (note.map { $0.frame.height + 8 } ?? 0)
+        frame.size.height = targetHeight
     }
 }
 
-extension View {
-    /// 设置里的实心卡片：surface 底加细描边，`stroke` 可换成更深的描边色
-    func fanitoCard<S: InsettableShape>(in shape: S, stroke: Color = FanitoSettingsTheme.border, lineWidth: CGFloat = 0.5) -> some View {
-        background(FanitoSettingsTheme.surface, in: shape)
-            .overlay { shape.strokeBorder(stroke, lineWidth: lineWidth) }
+final class FanitoFormSection: SettingsSectionView {
+    private let rows: [NSView]
+    private var dividers: [NSBox] = []
+
+    init(title: String? = nil, rows: [NSView], footer: String? = nil,
+         footerColor: NSColor = FanitoSettingsTheme.secondaryText) {
+        self.rows = rows
+        super.init(title: title, card: SettingsCard(frame: .zero))
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let divider = NSBox(frame: NSRect(x: 14, y: 0, width: 572, height: 0.5))
+                divider.boxType = .custom
+                divider.borderWidth = 0
+                divider.fillColor = FanitoSettingsTheme.border
+                card.addSubview(divider)
+                dividers.append(divider)
+            }
+            card.addSubview(row)
+        }
+        layoutRows()
+        setFooter(footer, color: footerColor)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func layoutRows(hiding hiddenRow: NSView? = nil) {
+        var offset: CGFloat = 0
+        for (index, row) in rows.enumerated() {
+            let visible = row !== hiddenRow
+            if index > 0 {
+                let divider = dividers[index - 1]
+                divider.alphaValue = visible ? 1 : 0
+                divider.frame.origin.y = offset
+                if visible { offset += 0.5 }
+            }
+            let height = max(28, row.frame.height)
+            row.frame.origin = NSPoint(x: 14, y: offset + 8 + (height - row.frame.height) / 2)
+            if visible { offset += height + 16 }
+        }
+        card.frame.size = NSSize(width: 600, height: offset)
+        layoutFooter(cardHeight: offset)
+    }
+}
+
+final class FanitoSideRow: NSView {
+    override var isFlipped: Bool { true }
+
+    init(_ title: String, detail: String? = nil, control: NSView) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 0))
+        let available = bounds.width - control.frame.width - 12
+        let label = SettingsLabel(title, width: available)
+        let note = detail.map { SettingsLabel($0, size: 11, color: FanitoSettingsTheme.secondaryText, width: available) }
+        let textHeight = label.frame.height + (note.map { $0.frame.height + 2 } ?? 0)
+        frame.size.height = max(control.frame.height, textHeight)
+        label.frame.origin = NSPoint(x: -label.alignmentRectInsets.left, y: (bounds.height - textHeight) / 2)
+        addSubview(label)
+        if let note {
+            note.frame.origin = NSPoint(x: -note.alignmentRectInsets.left, y: label.frame.maxY + 2)
+            addSubview(note)
+        }
+        // 系统开关自带透明边距，和菜单按钮按可见右边缘对齐。
+        let inset: CGFloat = control is FanitoSwitch ? 5 : (control is FanitoMenuPicker ? 4 : 0)
+        control.frame.origin = NSPoint(x: bounds.width - control.frame.width + inset, y: (bounds.height - control.frame.height) / 2)
+        control.setAccessibilityLabel(title)
+        addSubview(control)
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+final class FanitoSwitch: NSSwitch {
+    private let onChange: (Bool) -> Void
+    private var hovered = false
+
+    init(isOn: Bool, action: @escaping (Bool) -> Void) {
+        onChange = action
+        super.init(frame: .zero)
+        controlSize = .small
+        state = isOn ? .on : .off
+        target = self
+        self.action = #selector(changed)
+        sizeToFit()
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func changed() { onChange(state == .on) }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered && isEnabled {
+            FanitoSettingsTheme.primaryText.withAlphaComponent(0.08).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
+class SettingsButton: FanitoButton {
+    struct FlatStyle {
+        let prominent, compact, destructive: Bool
+        let symbol: String?
+    }
+
+    var onPress: (() -> Void)?
+    private let cornerRadius: CGFloat
+    private let hoverOpacity: Double
+    private let flatStyle: FlatStyle?
+    private lazy var face = NSHostingView(rootView: label)
+
+    init(_ title: String, font: NSFont, size: NSSize, cornerRadius: CGFloat = 4, hoverOpacity: Double = 0.06,
+         flatStyle: FlatStyle? = nil) {
+        self.cornerRadius = cornerRadius
+        self.hoverOpacity = hoverOpacity
+        self.flatStyle = flatStyle
+        super.init(frame: NSRect(origin: .zero, size: size))
+        self.title = title
+        self.font = font
+        isBordered = false
+        focusRingType = .none
+        target = self
+        action = #selector(pressed)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self))
+        installFace(face)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func pressed() { onPress?() }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func becomeFirstResponder() -> Bool { needsLayout = true; return super.becomeFirstResponder() }
+    override func resignFirstResponder() -> Bool { needsLayout = true; return super.resignFirstResponder() }
+
+    override func layout() {
+        super.layout()
+        face.rootView = label
+    }
+
+    private var label: SettingsButtonLabel {
+        SettingsButtonLabel(flat: flatStyle, title: title, font: font!,
+                            cornerRadius: cornerRadius, hoverOpacity: hoverOpacity, enabled: isEnabled,
+                            hovered: hovered && isEnabled, pressed: isHighlighted && isEnabled,
+                            focused: window?.firstResponder === self && isEnabled)
+    }
+
+    func drawBackground(_ fill: NSColor, radius: CGFloat) {
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+
+    func drawLabel(color: NSColor, symbol: String?, trailing: Bool, symbolSize: CGFloat = 9, offset: CGFloat = 0) {
+        guard let font else { return }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let textSize = (title as NSString).size(withAttributes: attributes)
+        let icon = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
+            .withSymbolConfiguration(.init(pointSize: symbolSize, weight: .semibold))?
+            .withSymbolConfiguration(.init(hierarchicalColor: trailing ? FanitoSettingsTheme.secondaryText : color))
+        let iconSize = icon?.size ?? .zero
+        let spacing: CGFloat = (icon == nil || title.isEmpty) ? 0 : 4
+        let start = (bounds.width - textSize.width - spacing - iconSize.width) / 2
+        let y = bounds.midY + offset
+        let labelX = start + (trailing ? 0 : iconSize.width + spacing)
+        (title as NSString).draw(at: NSPoint(x: labelX, y: y - textSize.height / 2), withAttributes: attributes)
+        if let icon {
+            let iconX = start + (trailing ? textSize.width + spacing : 0)
+            let rect = NSRect(x: iconX, y: y - iconSize.height / 2, width: iconSize.width, height: iconSize.height)
+            icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+}
+
+final class FanitoFlatButton: SettingsButton {
+    init(_ title: String, prominent: Bool = false, compact: Bool = false, destructive: Bool = false,
+         symbol: String? = nil, action: @escaping () -> Void) {
+        let style = FlatStyle(prominent: prominent, compact: compact, destructive: destructive, symbol: symbol)
+        let font = NSFont.fanito(ofSize: compact ? 11 : 13, weight: prominent ? .semibold : .medium)
+        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 28 + (symbol == nil ? 0 : 21)
+        super.init(title, font: font, size: compact ? NSSize(width: 22, height: 22) : NSSize(width: width, height: 28),
+                   cornerRadius: compact ? 6 : 7, flatStyle: style)
+        onPress = action
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private struct SettingsButtonLabel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let flat: SettingsButton.FlatStyle?
+    let title: String
+    let font: NSFont
+    let cornerRadius: CGFloat
+    let hoverOpacity: Double
+    let enabled, hovered, pressed, focused: Bool
+
+    var body: some View {
+        let theme = FanitoSettingsTheme.self
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            if let flat {
+                let bg = flat.prominent ? theme.controlProminent : theme.controlFill
+                let ink = flat.destructive ? theme.error : theme.primaryText
+                shape.fill(Color(nsColor: enabled ? bg : theme.disabledSurface))
+                HStack(spacing: 4) {
+                    if let symbol = flat.symbol {
+                        Image(systemName: symbol).font(.system(size: flat.compact ? 11 : 13, weight: .semibold))
+                    }
+                    if !title.isEmpty { Text(verbatim: title).font(Font(font)).lineLimit(1) }
+                }
+                .foregroundStyle(Color(nsColor: enabled ? ink : theme.disabledText))
+            }
+            shape.fill(Color(nsColor: theme.primaryText).opacity(pressed ? 0.12 : hovered ? hoverOpacity : 0))
+            shape.strokeBorder(focused ? Color(nsColor: theme.focus) : .clear, lineWidth: 2)
+        }
+        .offset(y: flat != nil && pressed && !reduceMotion ? 1 : 0)
+        .animation(reduceMotion ? nil : FanitoMotion.press, value: pressed)
+        .animation(reduceMotion ? nil : .easeOut(duration: flat == nil ? 0.12 : 0.16), value: hovered)
+        .accessibilityHidden(true)
+    }
+}
+
+final class FanitoMenuPicker: SettingsButton {
+    private let choices = NSMenu()
+    private var selectedIndex: Int
+    private let choose: (Int) -> Void
+
+    init<Value: Equatable>(title: String, selection: Value, options: [(Value, String)], action: @escaping (Value) -> Void) {
+        selectedIndex = options.firstIndex { $0.0 == selection } ?? -1
+        choose = { action(options[$0].0) }
+        let current = options.first { $0.0 == selection }?.1 ?? ""
+        let font = NSFont.fanito(ofSize: 13, weight: .regular)
+        let width = ceil((current as NSString).size(withAttributes: [.font: font]).width) + 20
+        super.init(current, font: font, size: NSSize(width: width, height: 22))
+        setAccessibilityLabel(title)
+        setAccessibilityValue(current)
+        setAccessibilityRole(.popUpButton)
+        for (index, option) in options.enumerated() {
+            let item = choices.addItem(withTitle: option.1, action: #selector(selectItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = index == selectedIndex ? .on : .off
+        }
+        onPress = { [weak self] in
+            guard let self else { return }
+            let selected = choices.items.first { $0.tag == self.selectedIndex }
+            choices.popUp(positioning: selected, at: NSPoint(x: -14, y: bounds.midY), in: self)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func selectItem(_ item: NSMenuItem) {
+        guard item.tag != selectedIndex else { return }
+        updateSelection(item.tag)
+        choose(item.tag)
+    }
+
+    func updateSelection(_ index: Int?) {
+        let next = index ?? -1
+        guard selectedIndex != next, let font else { return }
+        selectedIndex = next
+        for option in choices.items { option.state = option.tag == next ? .on : .off }
+        title = choices.item(withTag: next)?.title ?? ""
+        setAccessibilityValue(title)
+        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 20
+        frame = NSRect(x: frame.maxX - width, y: frame.minY, width: width, height: frame.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawBackground(.clear, radius: 4)
+        let ink = isEnabled ? FanitoSettingsTheme.primaryText : FanitoSettingsTheme.disabledText
+        drawLabel(color: ink, symbol: "chevron.up.chevron.down", trailing: true)
     }
 }

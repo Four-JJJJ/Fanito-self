@@ -13,6 +13,15 @@
 "Power" = "电源";
 "Stop" = "停止";
 "File" = "文件";
+"About Fanito" = "关于 Fanito";
+"Hide Fanito" = "隐藏 Fanito";
+"Close" = "关闭";
+"Edit" = "编辑";
+"Undo" = "撤销";
+"Redo" = "重做";
+"Cut" = "剪切";
+"Paste" = "粘贴";
+"Select All" = "全选";
 "Location" = "位置";
 "Settings" = "设置";
 "General" = "通用";
@@ -30,6 +39,8 @@
 "Sampling %@" = "采样间隔 %@";
 
 "Appearance" = "外观";
+"Font" = "字体";
+"System font" = "系统字体";
 "System" = "系统";
 "Dark" = "深色";
 "Light" = "浅色";
@@ -287,9 +298,9 @@
 "Open System Settings" = "打开系统设置";
 "Try again" = "重试";
 "Dismiss" = "关闭";
-"Adjust both fans together" = "两个风扇一起调";
+"Adjust fans independently" = "分开调节风扇";
+"Link fans using the first fan’s percentage" = "按第一个风扇的百分比同步调节";
 "About %@ rpm" = "约 %@ rpm";
-"Fixed at" = "固定在";
 "Manual fan speed" = "手动风扇转速";
 "Fan %d" = "风扇 %d";
 "Auto" = "自动";

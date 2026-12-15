@@ -1,187 +1,211 @@
 import AppKit
-import SwiftUI
+import Combine
 
-@MainActor
-final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
-    static weak var shared: FanitoAppDelegate?
-    weak var panelWindow: NSWindow?
-    private weak var settingsWindow: NSWindow?
-    private weak var monitor: SystemMonitor?
-    private weak var fanController: FanController?
-    private var showSettings: (() -> Void)?
-    private var defaultsObserver: NSObjectProtocol?
-    private var mouseMovedMonitor: Any?
-    private var isOpeningSettings = false
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+    private let monitor: SystemMonitor
+    private let fanController: FanController
+    private let updates: UpdateController
+    private lazy var settingsView = SettingsView(frame: NSRect(x: 0, y: 0, width: 640, height: 640))
+    private var section = SettingsSection.fans
+    private var language = FanitoLocalization.currentLanguage
+    private var observations: Set<AnyCancellable> = []
+    private var refreshPending = false
+    private var opening = false
 
-    override init() {
-        super.init()
-        Self.shared = self
-    }
+    var loadedWindow: NSWindow? { isWindowLoaded ? window : nil }
 
-    func configure(monitor: SystemMonitor, fanController: FanController, opener: @escaping () -> Void) {
+    init(monitor: SystemMonitor, fanController: FanController, updates: UpdateController) {
         self.monitor = monitor
         self.fanController = fanController
-        monitor.connect(fanController)
-        showSettings = opener
-    }
-
-    /// 退出前先把风扇交还 macOS；交还要等服务回复，所以先回 terminateLater，结果出来再答复。
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let fanController else { return .terminateNow }
-        // 注销、关机、重启发来的退出带原因（kAEQuitAll / kAEShutDown / kAERestart / kAEReallyLogOut），这时不弹提示。
-        // 头文件把它定义成参数，常见写法按属性读，两处都看
-        let quitEvent = NSAppleEventManager.shared().currentAppleEvent
-        let isSystemShutdown = quitEvent?.paramDescriptor(forKeyword: kAEQuitReason) != nil
-            || quitEvent?.attributeDescriptor(forKeyword: kAEQuitReason) != nil
-        var immediate: Bool?
-        var isWaiting = false
-        fanController.handBackBeforeQuit(isSystemShutdown: isSystemShutdown) { shouldQuit in
-            if isWaiting {
-                sender.reply(toApplicationShouldTerminate: shouldQuit)
-            } else {
-                immediate = shouldQuit
-            }
-        }
-        if let immediate { return immediate ? .terminateNow : .terminateCancel }
-        isWaiting = true
-        return .terminateLater
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        applyPreferences()
-        defaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.applyPreferences() }
-        }
-        installMouseMovedRouting()
-    }
-
-    /// 鼠标在面板、设置窗口上移动时直接交给这个窗口，不走系统的广播。
-    /// 系统会把移动事件也发给「在后台收鼠标移动」的窗口，菜单栏图标的副本窗口会卡在这个状态，
-    /// 每次移动都把光标设回箭头，和悬停设的小手来回抢，光标就闪。
-    private func installMouseMovedRouting() {
-        mouseMovedMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let self, let window = event.window, window.isVisible,
-                      window === self.panelWindow || window === self.settingsWindow else { return false }
-                window.sendEvent(event)
-                return true
-            }
-            return handled ? nil : event
-        }
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
-        if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    func registerSettingsWindow(_ window: NSWindow) {
-        guard settingsWindow !== window else { return }
-        if let settingsWindow {
-            NotificationCenter.default.removeObserver(self, name: nil, object: settingsWindow)
-        }
-        settingsWindow = window
-        focusSettingsIfReady()
-        window.titlebarSeparatorStyle = .none
-        window.initialFirstResponder = nil
-        window.title = FanitoLocalization.string("Settings")
+        self.updates = updates
+        super.init(window: nil)
         NotificationCenter.default.addObserver(
-            self, selector: #selector(settingsWillClose), name: NSWindow.willCloseNotification, object: window
+            self, selector: #selector(becameActive), name: NSApplication.didBecomeActiveNotification, object: NSApp
         )
-        // 和面板一样：是当前窗口或没被完全挡住才算开着；隐藏、最小化、被挡住时回到慢采样
-        for name in [
-            NSWindow.didChangeOcclusionStateNotification,
-            NSWindow.didBecomeKeyNotification,
-            NSWindow.didResignKeyNotification,
-        ] {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(settingsVisibilityChanged), name: name, object: window
-            )
-        }
     }
 
-    func openSettings() {
-        // 先标记设置开着，面板收起时界面数据不中断
-        monitor?.setSettingsOpen(true)
-        panelWindow?.orderOut(nil)
-        isOpeningSettings = true
+    required init?(coder: NSCoder) { nil }
+
+    private func createWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: settingsView.frame, styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered, defer: true
+        )
+        self.window = window
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.titlebarSeparatorStyle = .none
+        window.titlebarAppearsTransparent = true
+        window.initialFirstResponder = nil
+        window.backgroundColor = FanitoSettingsTheme.background
+        window.contentView = settingsView
+        window.toolbarStyle = .preference
+        let toolbar = NSToolbar(identifier: "FanitoSettings")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsDisplayModeCustomization = false
+        window.toolbar = toolbar
+        window.center()
+        return window
+    }
+
+    func open() {
+        let window = loadedWindow ?? createWindow()
+        opening = true
+        monitor.setSettingsNeedsLiveData(section.needsLiveData)
+        monitor.setSettingsOpen(true)
         NSApp.setActivationPolicy(.regular)
-        showSettings?()
-        // 用户主动打开设置时，不依赖前台应用让出激活权。
+        if settingsView.page == nil {
+            showSection(section)
+        } else {
+            refreshPage()
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
-        focusSettingsIfReady()
+        window.makeKeyAndOrderFront(nil)
+        if NSApp.isActive { opening = false }
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) {
-        focusSettingsIfReady()
-    }
-
-    private func focusSettingsIfReady() {
-        guard isOpeningSettings, NSApp.isActive, let settingsWindow else { return }
-        settingsWindow.makeKeyAndOrderFront(nil)
-        settingsWindow.makeMain()
-        isOpeningSettings = false
-    }
-
-    @objc private func settingsVisibilityChanged(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        monitor?.setSettingsOpen(window.isKeyWindow || window.occlusionState.contains(.visible))
-    }
-
-    @objc private func settingsWillClose() {
-        monitor?.setSettingsOpen(false)
-        isOpeningSettings = false
-        restoreActivationPolicy(settingsVisible: false)
-    }
-
-    private func restoreActivationPolicy(settingsVisible: Bool) {
-        let showDock = UserDefaults.standard.bool(forKey: PreferenceKey.showDockIcon)
-        NSApp.setActivationPolicy(showDock || settingsVisible || isOpeningSettings ? .regular : .accessory)
-    }
-
-    private func applyPreferences() {
-        let defaults = UserDefaults.standard
-        switch AppAppearance(rawValue: defaults.string(forKey: PreferenceKey.appearance) ?? "system") ?? .system {
-        case .system: NSApp.appearance = nil
-        case .light: NSApp.appearance = NSAppearance(named: .aqua)
-        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+    @objc private func becameActive() {
+        guard let window = loadedWindow, settingsView.page != nil else { return }
+        if opening {
+            window.makeKeyAndOrderFront(nil)
+            window.makeMain()
+            opening = false
+        } else if window.isVisible && !window.isMiniaturized && section == .fans {
+            fanController.refreshServiceStatus()
         }
-        let interval = defaults.object(forKey: PreferenceKey.samplingInterval) as? Double ?? 0.5
-        monitor?.setSamplingInterval(interval)
-        settingsWindow?.title = FanitoLocalization.string("Settings")
-        restoreActivationPolicy(settingsVisible: settingsWindow?.isVisible == true)
-    }
-}
-
-// 窗口由系统 Settings 场景创建，这里只登记激活和关闭行为。
-struct SettingsWindowRegistration: NSViewRepresentable {
-    let appDelegate: FanitoAppDelegate
-
-    func makeNSView(context: Context) -> RegistrationView {
-        RegistrationView(appDelegate: appDelegate)
     }
 
-    func updateNSView(_ nsView: RegistrationView, context: Context) {
-        nsView.window?.title = FanitoLocalization.string("Settings")
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
+    func windowDidBecomeKey(_ notification: Notification) { updateVisibility() }
+    func windowDidResignKey(_ notification: Notification) { updateVisibility() }
+    func windowDidChangeScreen(_ notification: Notification) {
+        if let page = settingsView.page { resize(to: page.frame.height) }
     }
 
-    final class RegistrationView: NSView {
-        let appDelegate: FanitoAppDelegate
+    private func updateVisibility() {
+        guard let window = loadedWindow, settingsView.page != nil else { return }
+        let visible = window.isKeyWindow || window.occlusionState.contains(.visible)
+        monitor.setSettingsOpen(visible)
+        if visible { scheduleRefresh() }
+    }
 
-        init(appDelegate: FanitoAppDelegate) {
-            self.appDelegate = appDelegate
-            super.init(frame: .zero)
+    func windowWillClose(_ notification: Notification) {
+        opening = false
+        removePage()
+        monitor.setSettingsOpen(false)
+        NSApp.setActivationPolicy(UserDefaults.standard.bool(forKey: PreferenceKey.showDockIcon) ? .regular : .accessory)
+    }
+
+    private func removePage() {
+        observations.removeAll()
+        loadedWindow?.makeFirstResponder(nil)
+        settingsView.page?.didHide()
+        settingsView.page = nil
+    }
+
+    private func showSection(_ newSection: SettingsSection) {
+        guard let window = loadedWindow else { return }
+        removePage()
+        section = newSection
+        window.toolbar?.selectedItemIdentifier = section.id
+        window.title = FanitoLocalization.string("Settings")
+        if language != FanitoLocalization.currentLanguage {
+            language = FanitoLocalization.currentLanguage
+            for item in window.toolbar?.items ?? [] {
+                if let page = SettingsSection(rawValue: item.itemIdentifier.rawValue) { item.label = page.title }
+            }
         }
-
-        required init?(coder: NSCoder) { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            appDelegate.registerSettingsWindow(window)
+        monitor.setSettingsNeedsLiveData(section.needsLiveData)
+        let page: SettingsPage = switch section {
+        case .fans: FanSettings(monitor: monitor, fanController: fanController, updates: updates)
+        case .display: DisplaySettings(monitor: monitor, fanController: fanController, updates: updates)
+        case .alerts: AlertSettings(monitor: monitor, fanController: fanController, updates: updates)
+        case .general: GeneralSettings(monitor: monitor, fanController: fanController, updates: updates)
+        case .about: AboutSettings(monitor: monitor, fanController: fanController, updates: updates)
         }
+        page.heightDidChange = { [weak self] height in self?.resize(to: height) }
+        settingsView.page = page
+        page.didShow()
+        page.refresh()
+
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleRefresh() }
+            .store(in: &observations)
+        if section.needsLiveData { observe(monitor.objectWillChange) }
+        if section == .fans { observe(fanController.objectWillChange) }
+        if section == .about { observe(updates.objectWillChange) }
+    }
+
+    private func observe(_ changes: ObservableObjectPublisher) {
+        changes.sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &observations)
+    }
+
+    // 多个 @Published 在同一次采样里依次变化，下一轮统一读最终值。
+    private func scheduleRefresh() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            refreshPending = false
+            guard let window = loadedWindow, settingsView.page != nil,
+                  window.isKeyWindow || window.occlusionState.contains(.visible) else { return }
+            refreshPage()
+        }
+    }
+
+    private func refreshPage() {
+        if language != FanitoLocalization.currentLanguage {
+            showSection(section)
+        } else {
+            settingsView.page?.refresh()
+        }
+    }
+
+    // 短页随内容收缩，长页限高滚动，切换时保持工具栏原地不动。
+    private func resize(to height: CGFloat) {
+        guard let window = loadedWindow else { return }
+        let top = window.frame.maxY
+        let rect = NSRect(x: 0, y: 0, width: 640, height: min(640, height))
+        var frame = window.frameRect(forContentRect: rect)
+        frame.origin = NSPoint(x: window.frame.minX, y: top - frame.height)
+        if let screen = window.screen {
+            frame.size.height = min(frame.height, screen.visibleFrame.height)
+            frame.origin.y = max(screen.visibleFrame.minY, top - frame.height)
+        }
+        frame = window.constrainFrameRect(frame, to: window.screen)
+        guard window.frame != frame else { return }
+        window.setFrame(frame, display: true, animate: window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsSection.allCases.map(\.id)
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarAllowedItemIdentifiers(toolbar)
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarAllowedItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let section = SettingsSection(rawValue: identifier.rawValue) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.label = section.title
+        item.image = section.icon
+        item.target = self
+        item.action = #selector(selectSection(_:))
+        return item
+    }
+
+    @objc private func selectSection(_ item: NSToolbarItem) {
+        guard let next = SettingsSection(rawValue: item.itemIdentifier.rawValue), section != next else { return }
+        showSection(next)
     }
 }

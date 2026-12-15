@@ -1,229 +1,259 @@
-import SwiftUI
+import AppKit
 
-struct HistorySeries {
-    let name: String
-    let values: [Double]
-    var opacity = 0.7
-    var showsFill = false
-    let format: (Double) -> String
-}
+/// 一次采样重画一次历史图，采样之间只在合成层平移一格。悬停时取消位移，保证指针和读数一致。
+final class HistorySparkline: NSView {
+    override var isFlipped: Bool { true }
+    private let id: SystemBlockID
+    private var dates: [Date] = []
+    private var primary: [Double] = []
+    private var secondary: [Double] = []
+    private var hovered: Int?
+    private var active = false
+    private let slots = 30
+    private var step: CGFloat {
+        bounds.width / CGFloat(id == .gpu ? max(1, dates.count - 1) : slots)
+    }
+    private var first: Int { id == .gpu ? 0 : slots - dates.count }
 
-/// 灰阶历史折线：一条淡填充加一条线，悬停显示时间和各序列的数值
-struct HistorySparkline: View {
-    let series: [HistorySeries]
-    let dates: [Date]
-    /// 面板开着时跟着采样匀速左移
-    var slides = false
-    @State private var hoveredIndex: Int?
+    init(id: SystemBlockID, frame: NSRect) {
+        self.id = id
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityLabel(FanitoLocalization.string("Interactive history chart"))
+    }
 
-    private var sampleCount: Int { series.map(\.values.count).max() ?? 0 }
+    required init?(coder: NSCoder) { fatalError() }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let bounds = sharedBounds
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(series.enumerated()), id: \.offset) { _, item in
-                    seriesPath(item, in: proxy.size, bounds: bounds)
-                }
-                if let index = hoveredIndex, sampleCount > 1 {
-                    let x = CGFloat(index) / CGFloat(sampleCount - 1) * proxy.size.width
-                    Rectangle()
-                        .fill(FanitoPalette.foregroundTertiary.opacity(0.7))
-                        .frame(width: 1, height: proxy.size.height)
-                        .position(x: x, y: proxy.size.height / 2)
-                    ForEach(Array(series.enumerated()), id: \.offset) { _, item in
-                        if item.values.indices.contains(index) {
-                            Circle()
-                                .fill(FanitoPalette.foreground.opacity(item.opacity + 0.2))
-                                .frame(width: 6, height: 6)
-                                .position(point(index, item.values[index], in: proxy.size, bounds: bounds))
-                        }
-                    }
-                }
-            }
-            .historySlide(dates: dates, step: sampleCount > 1 ? proxy.size.width / CGFloat(sampleCount - 1) : 0,
-                          isActive: slides && hoveredIndex == nil)
-            .chartTooltip(hoveredIndex.map(tooltip), at: hoveredX(in: proxy.size.width), width: proxy.size.width)
-            .allowsHitTesting(false)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .overlay {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            guard sampleCount > 0 else { return }
-                            let fraction = min(max(location.x / max(1, proxy.size.width), 0), 1)
-                            let index = Int((fraction * CGFloat(sampleCount - 1)).rounded())
-                            if index != hoveredIndex { hoveredIndex = index }
-                        case .ended:
-                            hoveredIndex = nil
-                        }
-                    }
+    func index(at point: CGPoint) -> Int {
+        let position = point.x / step
+        return id == .gpu ? Int(position.rounded()) : Int(position) - first
+    }
+
+    func update(monitor: SystemMonitor, cursor: CGPoint?, active: Bool, tip: ChartTooltipView) {
+        let times = id == .gpu ? monitor.gpuHistoryDates : monitor.recentHistoryDates
+        let changed = dates.last != times.last || dates.count != (id == .gpu ? times.count : min(slots, times.count))
+        if changed {
+            switch id {
+            case .gpu:
+                primary = monitor.gpuHistory
+                dates = times
+            case .network, .storage:
+                let a = id == .network ? monitor.downloadHistory : monitor.diskReadHistory
+                let b = id == .network ? monitor.uploadHistory : monitor.diskWriteHistory
+                let end = min(a.count, b.count, times.count)
+                let range = max(0, end - slots)..<end
+                primary = Array(a[range])
+                secondary = Array(b[range])
+                dates = Array(times[range])
+            default:
+                return
             }
         }
-        .onDisappear { hoveredIndex = nil }
-        .accessibilityLabel(FanitoLocalization.string("Interactive history chart"))
-    }
 
-    // MARK: 绘制
-
-    @ViewBuilder
-    private func seriesPath(_ item: HistorySeries, in size: CGSize, bounds: (CGFloat, CGFloat)) -> some View {
-        let points = item.values.enumerated().map {
-            point($0.offset, $0.element, in: size, bounds: bounds, count: item.values.count)
+        let index: Int? = cursor.flatMap {
+            let index = self.index(at: $0)
+            return dates.indices.contains(index) ? index : nil
         }
-        if points.count > 1 {
-            if item.showsFill {
-                Path { path in
-                    path.move(to: CGPoint(x: points[0].x, y: size.height))
-                    points.forEach { path.addLine(to: $0) }
-                    path.addLine(to: CGPoint(x: points[points.count - 1].x, y: size.height))
-                    path.closeSubpath()
-                }
-                .fill(FanitoPalette.foreground.opacity(0.07))
-            }
-            Path { path in
-                path.move(to: points[0])
-                points.dropFirst().forEach { path.addLine(to: $0) }
-            }
-            .stroke(
-                FanitoPalette.foreground.opacity(item.opacity),
-                style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-            )
+        let motion = active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if changed || index != hovered || motion != self.active {
+            self.active = motion
+            hovered = index
+            needsDisplay = true
+            slide()
         }
-    }
-
-    private func point(
-        _ index: Int,
-        _ value: Double,
-        in size: CGSize,
-        bounds: (CGFloat, CGFloat),
-        count: Int? = nil
-    ) -> CGPoint {
-        let total = count ?? sampleCount
-        let range = max(0.001, bounds.1 - bounds.0)
-        return CGPoint(
-            x: CGFloat(index) / CGFloat(max(1, total - 1)) * size.width,
-            y: 1 + (size.height - 2) * (1 - (CGFloat(value) - bounds.0) / range)
-        )
-    }
-
-    /// 所有序列共用纵轴，上下留 15% 余量
-    private var sharedBounds: (CGFloat, CGFloat) {
-        let all = series.flatMap(\.values)
-        guard let low = all.min(), let high = all.max() else { return (0, 1) }
-        let pad = (high - low) * 0.15
-        return (CGFloat(low - pad), CGFloat(high + pad))
-    }
-
-    // MARK: 悬停提示
-
-    private func hoveredX(in width: CGFloat) -> CGFloat {
-        guard let hoveredIndex, sampleCount > 1 else { return 0 }
-        return CGFloat(hoveredIndex) / CGFloat(sampleCount - 1) * width
-    }
-
-    private func tooltip(index: Int) -> ChartTooltip {
-        ChartTooltip(
-            title: dates.indices.contains(index) ? ChartTooltip.time(dates[index]) : nil,
-            rows: series.filter { $0.values.indices.contains(index) }.map {
-                ChartTooltip.Row(name: $0.name, value: $0.format($0.values[index]))
-            }
-        )
-    }
-}
-
-private struct HistorySlide: ViewModifier {
-    let dates: [Date]
-    let step: CGFloat
-    let isActive: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var completedSample: Date?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isActive, !reduceMotion, step > 0, dates.count >= 2, let latest = dates.last {
-            // 滑完一格的时长取最近两次采样的间隔，和实际采样节奏一致
-            let interval = min(max(latest.timeIntervalSince(dates[dates.count - 2]), 0.2), 3)
-            // 滑完后停帧，下一次采样的时间戳变化时自动继续。
-            TimelineView(.animation(paused: completedSample == latest)) { context in
-                let progress = min(1, max(0, context.date.timeIntervalSince(latest) / interval))
-                content.offset(x: step * (1 - progress))
-                    .onChange(of: progress == 1 ? latest : nil, initial: true) { _, finished in
-                        if let finished { completedSample = finished }
-                    }
-            }
-            // 左右裁在图内，上下多留一点给悬停的圆点
-            .mask { Rectangle().padding(.vertical, -8) }
+        guard let index, let clip = superview, let host = clip.superview else {
+            tip.removeFromSuperview()
+            return
+        }
+        let rows: [ChartTooltip.Row]
+        let x: CGFloat
+        if id == .gpu {
+            rows = [.init(name: "GPU", value: PanelFormat.percent(primary[index]))]
+            x = CGFloat(index) * step
         } else {
-            content
+            rows = [
+                .init(name: FanitoLocalization.string(id == .network ? "Download" : "Read"), value: PanelFormat.rate(primary[index])),
+                .init(name: FanitoLocalization.string(id == .network ? "Upload" : "Write"), value: PanelFormat.rate(secondary[index]))
+            ]
+            x = (CGFloat(first + index) + 0.5) * step - (id == .storage ? 0.8 : 0)
+        }
+        tip.show(ChartTooltip(title: ChartTooltip.time(dates[index]), rows: rows), in: host,
+                 at: CGPoint(x: x + clip.frame.minX, y: clip.frame.minY), width: bounds.width + clip.frame.minX)
+        if tip.frame.minX < clip.frame.minX {
+            tip.setFrameOrigin(NSPoint(x: clip.frame.minX, y: tip.frame.minY))
+        }
+    }
+
+    private func slide() {
+        layer?.removeAnimation(forKey: "slide")
+        guard active, hovered == nil, dates.count > 1, let latest = dates.last else { return }
+        let interval = min(max(latest.timeIntervalSince(dates[dates.count - 2]), 0.2), 3)
+        let remaining = interval + min(0, latest.timeIntervalSinceNow)
+        guard remaining > 0 else { return }
+        let animation = CABasicAnimation(keyPath: "transform.translation.x")
+        animation.fromValue = step * remaining / interval
+        animation.toValue = 0
+        animation.duration = remaining
+        animation.timingFunction = CAMediaTimingFunction(name: .linear)
+        layer?.add(animation, forKey: "slide")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        switch id {
+        case .gpu: drawGPU()
+        case .network: drawNetwork()
+        case .storage: drawDisk()
+        default: break
+        }
+    }
+
+    private func drawGPU() {
+        guard primary.count > 1, let minValue = primary.min(), let maxValue = primary.max() else { return }
+        let pad = (maxValue - minValue) * 0.15
+        let range = max(0.001, maxValue - minValue + 2 * pad)
+        func point(_ index: Int) -> CGPoint {
+            CGPoint(x: CGFloat(index) * step,
+                    y: 1 + (bounds.height - 2) * (1 - (primary[index] - minValue + pad) / range))
+        }
+        let path = NSBezierPath()
+        path.move(to: point(0))
+        for index in primary.indices.dropFirst() { path.line(to: point(index)) }
+        path.lineWidth = 1.5
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        FanitoPalette.foreground.opacity(0.7).setStroke()
+        path.stroke()
+        path.line(to: CGPoint(x: bounds.width, y: bounds.height))
+        path.line(to: CGPoint(x: 0, y: bounds.height))
+        FanitoPalette.foreground.opacity(0.07).setFill()
+        path.fill()
+        if let hovered {
+            let p = point(hovered)
+            FanitoPalette.foregroundTertiary.opacity(0.7).setFill()
+            NSRect(x: p.x - 0.5, y: 0, width: 1, height: bounds.height).fill()
+            FanitoPalette.foreground.opacity(0.9).setFill()
+            NSBezierPath(ovalIn: NSRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)).fill()
+        }
+    }
+
+    private func drawNetwork() {
+        for column in 0..<slots {
+            let index = column - first
+            let lit = index == hovered
+            let dim = hovered != nil && !lit ? 0.45 : 1.0
+            let x = (CGFloat(column) + 0.5) * step
+            for row in 0..<2 {
+                let rate = index < 0 ? 0 : (row == 0 ? primary[index] : secondary[index])
+                if rate < 1_000 {
+                    (lit ? FanitoPalette.foreground.opacity(0.32) : FanitoPalette.track).setFill()
+                } else {
+                    let level = min(1, log10(rate / 1_000) / log10(50_000.0))
+                    let base = row == 0 ? 0.75 : 0.55
+                    FanitoPalette.foreground.opacity(lit ? 1 : (0.25 + base * level) * dim).setFill()
+                }
+                NSBezierPath(ovalIn: NSRect(x: x - 2.25, y: row == 0 ? 3.75 : 15.75, width: 4.5, height: 4.5)).fill()
+            }
+        }
+    }
+
+    private func drawDisk() {
+        let top = max(1_000_000, primary.max() ?? 0, secondary.max() ?? 0)
+        let width = max(1, step - 1.6)
+        for index in dates.indices {
+            let lit = index == hovered
+            let dim = hovered != nil && !lit ? 0.45 : 1.0
+            let up = max(1, primary[index] / top * 12)
+            let down = max(1, secondary[index] / top * (bounds.height - 14))
+            let x = CGFloat(first + index) * step
+            FanitoPalette.foreground.opacity(lit ? 1 : 0.72 * dim).setFill()
+            NSBezierPath(roundedRect: NSRect(x: x, y: 13 - up, width: width, height: up), xRadius: 1, yRadius: 1).fill()
+            FanitoPalette.foreground.opacity(lit ? 0.6 : 0.32 * dim).setFill()
+            NSBezierPath(roundedRect: NSRect(x: x, y: 14, width: width, height: down), xRadius: 1, yRadius: 1).fill()
         }
     }
 }
 
-/// 面板里各种小图共用的悬停浮层：可选的标题行（时间、名称）加几行「名字　数值」
-struct ChartTooltip: View {
-    struct Row {
+/// 小图共用的浮层，标题可以是时间、状态或汇总值。
+struct ChartTooltip: Equatable {
+    struct Row: Equatable {
         let name: String
         let value: String
-        /// 指针正落在这一项上时名字加亮
         var isEmphasized = false
     }
 
     var title: String?
     let rows: [Row]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let title {
-                Text(title)
-                    .foregroundStyle(FanitoPalette.foregroundSecondary)
-            }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 8) {
-                    Text(row.name)
-                        .foregroundStyle(row.isEmphasized ? FanitoPalette.foreground : FanitoPalette.foregroundSecondary)
-                    Spacer(minLength: 0)
-                    Text(row.value)
-                        .fontWeight(.semibold)
-                }
-            }
-        }
-        .font(.system(size: 10.5))
-        .monospacedDigit()
-        .lineLimit(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(minWidth: 104)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(PanelCellFill()))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(FanitoPalette.panelLine, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
-        .fixedSize()
-    }
-
     static func time(_ date: Date) -> String {
         date.formatted(.dateTime.hour().minute().second().locale(FanitoLocalization.currentLanguage.locale))
     }
 }
 
-extension View {
-    /// 历史小图跟着采样匀速左移：新采样到来时整张图还停在上一刻的位置，随后在一个采样间隔里滑过一格，
-    /// 不再每次整格跳。dates 是这张图用到的采样时间，step 是一格的宽度；面板关着或开了「减弱动态效果」时不动。
-    /// 指针悬停时调用方传 isActive = false：图停在最新位置，悬停按格子算出的那一项就是指针下画着的那一项
-    func historySlide(dates: [Date], step: CGFloat, isActive: Bool) -> some View {
-        modifier(HistorySlide(dates: dates, step: step, isActive: isActive))
+final class ChartTooltipView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    static let fill = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.2, green: 0.2, blue: 0.24, alpha: 0.94)
+            : NSColor.white.withAlphaComponent(0.96)
     }
 
-    /// 浮层贴在图的上方 4pt，水平跟着指针，左右收在图的宽度以内
-    func chartTooltip(_ tooltip: ChartTooltip?, at x: CGFloat, width: CGFloat) -> some View {
-        overlay(alignment: .topLeading) {
-            // 对齐偏移要加在固定存在的 ZStack 上，直接加在 if 里的视图上不生效
-            ZStack { if let tooltip { tooltip } }
-                .alignmentGuide(.leading) { size in -min(max(x - size.width / 2, 0), max(0, width - size.width)) }
-                .alignmentGuide(.top) { size in size.height + 4 }
-                .allowsHitTesting(false)
+    private var model: ChartTooltip?
+    private let font = NSFont.fanitoDigits(ofSize: 10.5, weight: .regular)
+    private let bold = NSFont.fanitoDigits(ofSize: 10.5, weight: .semibold)
+
+    func show(_ tooltip: ChartTooltip?, in view: NSView, at point: CGPoint, width: CGFloat) {
+        guard let tooltip else {
+            removeFromSuperview()
+            return
+        }
+        if superview !== view {
+            removeFromSuperview()
+            wantsLayer = true
+            view.addSubview(self, positioned: .above, relativeTo: nil)
+            layer?.zPosition = 100
+            layer?.shadowColor = NSColor.black.cgColor
+            layer?.shadowOpacity = 0.25
+            layer?.shadowRadius = 6
+            layer?.shadowOffset = CGSize(width: 0, height: 3)
+        }
+        if tooltip != model {
+            model = tooltip
+            let titleWidth = (tooltip.title ?? "").size(withAttributes: [.font: font]).width
+            let rowWidth = tooltip.rows.map {
+                $0.name.size(withAttributes: [.font: font]).width + 8 + $0.value.size(withAttributes: [.font: bold]).width
+            }.max() ?? 0
+            let count = tooltip.rows.count + (tooltip.title == nil ? 0 : 1)
+            setFrameSize(NSSize(width: max(104, ceil(max(titleWidth, rowWidth)) + 16), height: CGFloat(count * 15 + 10)))
+            needsDisplay = true
+        }
+        let x = min(max(point.x - bounds.width / 2, 0), max(0, width - bounds.width))
+        setFrameOrigin(CGPoint(x: x, y: point.y - bounds.height - 4))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let model else { return }
+        let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 8, yRadius: 8)
+        Self.fill.setFill()
+        bg.fill()
+        FanitoPalette.panelLine.setStroke()
+        bg.lineWidth = 0.5
+        bg.stroke()
+        var y: CGFloat = 6
+        func label(_ text: String, highlighted: Bool) {
+            text.draw(at: NSPoint(x: 8, y: y), withAttributes: [
+                .font: font, .foregroundColor: highlighted ? FanitoPalette.foreground : FanitoPalette.foregroundSecondary
+            ])
+        }
+        if let title = model.title {
+            label(title, highlighted: false)
+            y += 15
+        }
+        for row in model.rows {
+            label(row.name, highlighted: row.isEmphasized)
+            let x = bounds.width - 8 - row.value.size(withAttributes: [.font: bold]).width
+            row.value.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: bold, .foregroundColor: FanitoPalette.foreground])
+            y += 15
         }
     }
 }

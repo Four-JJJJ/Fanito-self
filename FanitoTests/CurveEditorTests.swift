@@ -1,0 +1,100 @@
+import AppKit
+import XCTest
+@testable import Fanito
+
+private actor CurveSampler: SystemSampling {
+    func setPanelVisible(_ isVisible: Bool) {}
+    func sample(
+        forceSlowMetrics: Bool, livePower: Bool, controlOnly: Bool, afterWake: Bool, recheckVolume: Bool
+    ) async -> SystemSnapshot { await SystemSnapshot() }
+}
+
+@MainActor
+final class CurveEditorTests: XCTestCase {
+    private let suite = "com.seaony.FanitoTests.curveEditor"
+    private var window: NSWindow!
+    private var page: FanSettings!
+    private var service: FakeServiceManager!
+
+    override func setUp() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        service = FakeServiceManager()
+        service.status = .notRegistered
+        let controller = FanController(helper: FakeHelper(), serviceManager: service, defaults: defaults)
+        let monitor = SystemMonitor(
+            sampler: CurveSampler(), defaults: defaults, historyURL: nil,
+            alertMonitor: AlertMonitor(defaults: defaults) { _ in XCTFail("不应发送通知") }
+        )
+        page = FanSettings(monitor: monitor, fanController: controller,
+                           updates: UpdateController(bundle: Bundle(for: CurveEditorTests.self)))
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 800),
+                          styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView?.addSubview(page)
+        page.refresh()
+        XCTAssertFalse(window.isVisible)
+    }
+
+    override func tearDown() async throws {
+        window.makeFirstResponder(nil)
+        page.monitor.stop()
+        page = nil
+        window = nil
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        FanThermalDemand.set(.init())
+    }
+
+    private func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        view.subviews.flatMap { child in
+            if let match = child as? T { return [match] }
+            return descendants(type, in: child)
+        }
+    }
+
+    func testSensorRefreshDoesNotSubmitPartialSpeedBeforePresetSwitch() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let speed = try XCTUnwrap(descendants(NSTextField.self, in: page).first {
+            $0.isEditable && $0.accessibilityLabel() == FanitoLocalization.string("Speed")
+        })
+        XCTAssertTrue(window.makeFirstResponder(speed))
+        let editor = try XCTUnwrap(speed.currentEditor() as? NSTextView)
+        editor.insertText("8", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        var sample = SystemSnapshot()
+        sample.power.cpuTemperatureCelsius = 42
+        controller.update(with: sample)
+        page.refresh()
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "8")
+        XCTAssertEqual(controller.curve(for: .fallback), original)
+
+        editor.insertText("0", replacementRange: NSRange(location: 1, length: 0))
+        page.editPreset(nil)
+        XCTAssertEqual(controller.curve(for: .fallback).points.first?.percent, 80)
+        XCTAssertEqual(controller.customPresets.first?.curve, original)
+    }
+
+    func testServiceRefreshDoesNotInterruptPointDrag() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        let handle = try XCTUnwrap(canvas.subviews.min { $0.frame.midX < $1.frame.midX })
+        let origin = handle.convert(NSPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType, offset: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: origin.x, y: origin.y + offset),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
+        handle.mouseDown(with: try event(.leftMouseDown, offset: 0))
+        handle.mouseDragged(with: try event(.leftMouseDragged, offset: 91))
+        service.status = .requiresApproval
+        controller.refreshServiceStatus()
+        page.refresh()
+        XCTAssertTrue(canvas.window === window)
+        XCTAssertEqual(controller.curve(for: .fallback), original)
+        handle.mouseUp(with: try event(.leftMouseUp, offset: 91))
+        XCTAssertEqual(controller.curve(for: .fallback).points.first?.percent, 50)
+    }
+}

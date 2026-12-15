@@ -2,18 +2,11 @@ import AppKit
 import Combine
 import Foundation
 import os
-import SwiftUI
 
 /// 每次完整采样都通知菜单栏，面板关着也一样
 @MainActor
 final class SystemSampleFeed: ObservableObject {
     @Published fileprivate(set) var snapshot = SystemSnapshot()
-}
-
-/// 仅在面板开关时通知，供无需跟随每次采样刷新的控件（如底栏运行时间）订阅
-@MainActor
-final class PanelVisibilityState: ObservableObject {
-    @Published fileprivate(set) var isPanelVisible = false
 }
 
 nonisolated protocol SystemSampling: Actor {
@@ -32,7 +25,6 @@ final class SystemMonitor: ObservableObject {
         willSet { if showsLiveData { objectWillChange.send() } }
     }
     let feed = SystemSampleFeed()
-    let visibility = PanelVisibilityState()
 
     private let sampler: any SystemSampling
     private let defaults: UserDefaults
@@ -186,11 +178,8 @@ final class SystemMonitor: ObservableObject {
 
     func setPanelVisible(_ isVisible: Bool) {
         guard isPanelVisible != isVisible else { return }
-        Self.withoutAnimation {
-            isPanelVisible = isVisible
-            visibility.isPanelVisible = isVisible
-            updateShowsLiveData()
-        }
+        isPanelVisible = isVisible
+        updateShowsLiveData()
         applyLiveness(opening: isVisible)
     }
 
@@ -198,14 +187,14 @@ final class SystemMonitor: ObservableObject {
         guard settingsNeedsLiveData != needsLiveData else { return }
         settingsNeedsLiveData = needsLiveData
         guard isSettingsOpen, !isPanelVisible else { return }
-        Self.withoutAnimation { updateShowsLiveData() }
+        updateShowsLiveData()
         applyLiveness(opening: needsLiveData)
     }
 
     func setSettingsOpen(_ isOpen: Bool) {
         guard isSettingsOpen != isOpen else { return }
         isSettingsOpen = isOpen
-        Self.withoutAnimation { updateShowsLiveData() }
+        updateShowsLiveData()
         applyLiveness(opening: isOpen && settingsNeedsLiveData)
     }
 
@@ -225,13 +214,6 @@ final class SystemMonitor: ObservableObject {
     private func updateShowsLiveData() {
         let shows = isLive
         if showsLiveData != shows { showsLiveData = shows }
-    }
-
-    /// 打开面板或设置时界面直接换成关着期间攒下的最新数据，不播旧数字滚到新数字的动画
-    static func withoutAnimation(_ body: () -> Void) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction, body)
     }
 
     func stop() {

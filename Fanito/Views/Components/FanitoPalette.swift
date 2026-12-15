@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 enum FanitoPalette {
     static let panel = adaptive(light: rgb(0xF1F1F4), dark: rgb(0x0A0A0C))
@@ -62,19 +61,18 @@ enum FanitoPalette {
         dark: rgb(0xFFFFFF, alpha: 0.07)
     )
 
-    static let blue = Color(nsColor: rgb(0x0A84FF))
-    static let pink = Color(nsColor: rgb(0xFF375F))
-    static let cyan = Color(nsColor: rgb(0x32ADE6))
-    static let orange = Color(nsColor: rgb(0xFF9F0A))
-    static let purple = Color(nsColor: rgb(0xBF5AF0))
-    static let red = Color(nsColor: rgb(0xFF453A))
-    static let green = adaptive(light: rgb(0x1F9E46), dark: rgb(0x30D158))
+    static let blue = rgb(0x0A84FF)
+    static let pink = rgb(0xFF375F)
+    static let cyan = rgb(0x32ADE6)
+    static let orange = rgb(0xFF9F0A)
+    static let purple = rgb(0xBF5AF0)
+    static let red = rgb(0xFF453A)
     static let yellow = adaptive(light: rgb(0xB8860B), dark: rgb(0xFFD60A))
 
-    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    private static func adaptive(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-        })
+        }
     }
 
     private static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
@@ -84,5 +82,11 @@ enum FanitoPalette {
             blue: CGFloat(hex & 0xFF) / 255,
             alpha: alpha
         )
+    }
+}
+
+extension NSColor {
+    func opacity(_ value: Double) -> NSColor {
+        withAlphaComponent(alphaComponent * value)
     }
 }

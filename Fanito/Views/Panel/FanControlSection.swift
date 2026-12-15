@@ -1,310 +1,420 @@
+import AppKit
 import SwiftUI
 
-/// 面板上半部分：风扇读数、模式切换、手动调速、控制服务提示
-struct FanControlSection: View {
-    @EnvironmentObject private var fanController: FanController
-    @EnvironmentObject private var monitor: SystemMonitor
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 「以后再说」的选择，换模式时会重新提示
-    /// 选中段在各模式之间滑动
-    @Namespace private var modeSelection
+func fanText(_ size: CGFloat, _ weight: NSFont.Weight = .regular,
+             color: NSColor = FanitoPalette.foregroundSecondary, digits: Bool = false) -> NSTextField {
+    let field = NSTextField(labelWithString: "")
+    field.font = digits ? .fanitoDigits(ofSize: size, weight: weight) : .fanito(ofSize: size, weight: weight)
+    field.textColor = color
+    field.lineBreakMode = .byTruncatingTail
+    return field
+}
 
-    var body: some View {
-        let fans = fanController.fans
-        // 没风扇、没在控制、没错误时才整块隐藏；控制中读数暂缺仍要留着交还入口
-        if !fans.isEmpty || fanController.isControlling || fanController.lastError != nil {
-            VStack(spacing: 0) {
-                if fans.isEmpty {
-                    missingReadout
-                } else {
-                    fanCards(fans)
-                }
-                modePicker
-                    .padding(.top, 12)
-                infoRow
-                if fanController.mode == .manual {
-                    FanManualCard()
-                        .padding(.top, 10)
-                        .transition(FanitoMotion.disclosureTransition)
-                }
-                if showsServiceCard {
-                    FanServiceCard(
-                        state: fanController.serviceState,
-                        onInstall: { fanController.installService() },
-                        onOpenSettings: { fanController.openLoginItemsSettings() },
-                        onRetry: { fanController.refreshServiceStatus() },
-                        onReinstall: { fanController.installService() }
-                    )
-                    .padding(.top, 10)
-                    .transition(FanitoMotion.disclosureTransition)
-                }
-                if let message = fanController.lastError {
-                    FanErrorCard(message: message) { fanController.dismissError() }
-                        .padding(.top, 10)
-                        .transition(FanitoMotion.disclosureTransition)
-                }
+final class FanControlSection: NSView {
+    override var isFlipped: Bool { true }
+
+    private let controller: FanController
+    private var readouts: [FanReadoutCard] = []
+    private let missing = fanText(12)
+    private let picker = PanelSegments(style: .mode)
+    private let summary = fanText(11)
+    private let targets = fanText(11, digits: true)
+    private let spinner = NSProgressIndicator()
+    private let sync: PanelButton
+    private var showsSync = false
+    private var service: FanServiceCard?
+    private var error: FanErrorCard?
+    private let disclosures = NSHostingView(rootView: FanDisclosures(cards: [], animated: false))
+    private var disclosureFrame = NSRect.zero
+    private var wasActive = false
+    private var language = FanitoLocalization.currentLanguage
+
+    init(fanController: FanController) {
+        controller = fanController
+        sync = PanelButton(circleDiameter: 22) { [weak fanController] in
+            guard let fanController, fanController.mode == .manual else { return }
+            fanController.setSyncManualFans(!fanController.syncManualFans)
+        }
+        super.init(frame: NSRect(x: 0, y: 0, width: 368, height: 0))
+        sync.pressScale = 1
+        sync.imagePosition = .imageOnly
+        missing.alignment = .center
+        summary.usesSingleLineMode = false
+        summary.lineBreakMode = .byWordWrapping
+        summary.maximumNumberOfLines = 2
+        spinner.style = .spinning
+        spinner.controlSize = .mini
+        spinner.isDisplayedWhenStopped = false
+        disclosures.sizingOptions = []
+        clipsToBounds = true
+        for child in [missing, picker, summary, targets, spinner, disclosures, sync] { addSubview(child) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refresh(active: Bool) {
+        let fans = controller.fans
+        // 缺读数时仍保留交还入口和错误原因。
+        isHidden = fans.isEmpty && !controller.isControlling && controller.lastError == nil
+        guard active && !isHidden else {
+            for row in readouts {
+                row.blades.update(rpm: 0, active: false)
+                row.slider.cancelDrag()
             }
-            .fanitoAnimation(FanitoMotion.disclosure, value: fanController.mode)
-            .fanitoAnimation(FanitoMotion.disclosure, value: showsServiceCard)
-            .fanitoAnimation(FanitoMotion.disclosure, value: fanController.lastError)
-            .onAppear { fanController.refreshServiceStatus() }
+            spinner.stopAnimation(nil)
+            wasActive = false
+            if isHidden { setFrameSize(NSSize(width: bounds.width, height: 0)) }
+            return
         }
-    }
-
-    // MARK: 风扇读数
-
-    private func fanCards(_ fans: [FanUsage]) -> some View {
-        // 没有卡片分隔，两列之间靠留白分开
-        let columns = [GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24)]
-        return LazyVGrid(columns: fans.count == 1 ? [GridItem(.flexible())] : columns, spacing: 16) {
-            ForEach(Array(fans.enumerated()), id: \.element.id) { offset, fan in
-                FanReadoutCard(
-                    name: FanLabel.title(for: fan, count: fans.count),
-                    rpm: fan.revolutionsPerMinute,
-                    minimumRPM: fan.minimumRPM,
-                    maximumRPM: fan.maximumRPM,
-                    targetRPM: targetRPM(fan, offset: offset),
-                    mirrored: fans.count > 1 && offset % 2 == 1,
-                    isActive: monitor.isPanelVisible
-                )
-            }
+        let opening = !wasActive
+        wasActive = true
+        if opening { controller.refreshServiceStatus() }
+        let width = bounds.width
+        while readouts.count > fans.count { readouts.removeLast().removeFromSuperview() }
+        while readouts.count < fans.count {
+            let row = FanReadoutCard(frame: .zero)
+            row.slider.target = self
+            row.slider.action = #selector(adjustSpeed(_:))
+            readouts.append(row)
+            addSubview(row)
         }
-    }
-
-    private var missingReadout: some View {
-        Text(FanitoLocalization.string("Fan readings unavailable"))
-            .font(.system(size: 12))
-            .foregroundStyle(FanitoPalette.foregroundSecondary)
-            .frame(maxWidth: .infinity, minHeight: 56)
-    }
-
-    /// 自动模式用 SMC 里 macOS 的目标；Fanito 控制时用算出来的目标
-    private func targetRPM(_ fan: FanUsage, offset: Int) -> Double? {
-        if fanController.isControlling, fanController.targetRPMs.indices.contains(offset),
-           let target = fanController.targetRPMs[offset] {
-            return target
-        }
-        return fan.targetRPM
-    }
-
-    // MARK: 模式胶囊
-
-    /// 只有文字；放不下时全部统一换小一号，各段始终同一字号、不缩放；小一号还放不下就左右滚动
-    private var modePicker: some View {
-        ViewThatFits(in: .horizontal) {
-            modeRow(variant: 0, fontSize: 11.5, padding: 8)
-            modeRow(variant: 1, fontSize: 10.5, padding: 5)
-            scrollingModeRow
-        }
-        .padding(3)
-        // 圆角矩形，不用胶囊；选中段圆角 = 底槽圆角 9 - 内边距 3
-        .fanitoFrostedTrack(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(FanitoLocalization.string("Fan mode"))
-    }
-
-    /// 按自然宽度排开、左右滚动；打开面板和换模式时把选中段滚到中间
-    private var scrollingModeRow: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                modeRow(variant: 2, fontSize: 10.5, padding: 5)
-            }
-            .scrollIndicators(.hidden)
-            .frame(height: 22)
-            .onAppear { proxy.scrollTo(selectedModeKey, anchor: .center) }
-            .onChange(of: selectedModeKey) { _, key in
-                // 减少动态效果时直接定位，不播滚动动画
-                withAnimation(reduceMotion ? nil : FanitoMotion.standard) { proxy.scrollTo(key, anchor: .center) }
+        let manual = controller.mode == .manual
+        let gap: CGFloat = manual ? 40 : 24
+        let cellWidth = fans.count == 1 ? width : (width - gap) / 2
+        let dragging = readouts.first { $0.slider.dragging }?.slider
+        let showSync = manual && fans.count > 1
+        let animate = !opening && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if showSync {
+            sync.frame = NSRect(x: bounds.midX - 13, y: FanReadoutCard.barY - 13, width: 26, height: 26)
+            let linked = controller.syncManualFans
+            let hint = FanitoLocalization.string(linked ? "Adjust fans independently" : "Link fans using the first fan’s percentage")
+            if sync.toolTip != hint {
+                sync.image = linked ? Self.linked : Self.unlinked
+                sync.contentTintColor = linked ? FanitoPalette.foreground.opacity(0.88) : FanitoPalette.foregroundSecondary
+                sync.needsLayout = true
+                sync.toolTip = hint
+                sync.setAccessibilityLabel(hint)
+                sync.setAccessibilitySelected(linked)
             }
         }
-    }
-
-    /// 当前模式对应的段，滚动定位用
-    private var selectedModeKey: String {
-        switch fanController.mode {
-        case .automatic: "automatic"
-        case .preset(let id): id.token
-        case .manual: "manual"
+        if opening || showsSync != showSync {
+            showsSync = showSync
+            FanitoMotion.setManualControls([sync], visible: showSync, animated: animate)
         }
-    }
-
-    /// variant 区分 ViewThatFits 的几种排法，各自用一组滑动选中段
-    private func modeRow(variant: Int, fontSize: CGFloat, padding: CGFloat) -> some View {
-        let chip = { (key: String, title: String, selected: Bool, action: @escaping () -> Void) in
-            modeChip(title: title, selected: selected, variant: variant, fontSize: fontSize, padding: padding, action: action)
-                .id(key)
+        let height = FanReadoutCard.height
+        let values = fans.enumerated().map { offset, fan -> Double? in
+            if controller.isControlling, controller.targetRPMs.indices.contains(offset),
+               let target = controller.targetRPMs[offset] { return target }
+            return fan.targetRPM
         }
-        return FanModeRowLayout {
-            chip("automatic", FanitoLocalization.string("Auto"), fanController.mode == .automatic) {
-                fanController.selectAutomatic()
+        for (offset, fan) in fans.enumerated() {
+            let mirrored = offset % 2 == 1
+            let row = readouts[offset]
+            row.frame = NSRect(x: mirrored ? cellWidth + gap : 0, y: CGFloat(offset / 2) * (height + 16),
+                               width: cellWidth, height: height)
+            // 采样刷新时两侧继续显示正在拖动的目标，实测读数照常更新。
+            var percent = manual ? controller.manualPercent(forFan: fan.index) : nil
+            if manual, let dragging, controller.syncManualFans || dragging.tag == fan.index {
+                percent = dragging.doubleValue
             }
-            ForEach(fanController.presets) { preset in
-                chip(preset.id.token, preset.modeTitle, fanController.mode == .preset(preset.id)) {
-                    fanController.selectPreset(preset.id)
-                }
-            }
-            chip("manual", FanitoLocalization.string("Manual"), fanController.mode == .manual) {
-                fanController.selectManual()
+            row.update(fan: fan, count: fans.count, target: values[offset], mirrored: mirrored,
+                       active: active, manualPercent: percent, animateModeChange: animate)
+        }
+        missing.isHidden = !fans.isEmpty
+        if fans.isEmpty {
+            missing.stringValue = FanitoLocalization.string("Fan readings unavailable")
+            missing.frame = NSRect(x: 0, y: 20, width: width, height: 16)
+        }
+        let bottom = readouts.last?.frame.maxY ?? 56
+        let presets = controller.presets
+        let modes = [.automatic] + presets.map { FanController.Mode.preset($0.id) } + [.manual]
+        picker.onSelect = { [weak controller] index in
+            switch modes[index] {
+            case .automatic: controller?.selectAutomatic()
+            case let .preset(id): controller?.selectPreset(id)
+            case .manual: controller?.selectManual()
             }
         }
-    }
-
-    @ViewBuilder
-    private func modeChip(
-        title: String,
-        selected: Bool,
-        variant: Int,
-        fontSize: CGFloat,
-        padding: CGFloat,
-        action: @escaping () -> Void
-    ) -> some View {
-        // 隐藏的粗体文字撑出固定宽度，选中切换时不抖
-        let label = ZStack {
-            Text(title).font(.system(size: fontSize, weight: .semibold)).hidden()
-            Text(title).font(.system(size: fontSize, weight: selected ? .semibold : .medium))
+        picker.frame = NSRect(x: 0, y: bottom + 12, width: width, height: 28)
+        picker.setAccessibilityLabel(FanitoLocalization.string("Fan mode"))
+        picker.update(titles: [FanitoLocalization.string("Auto")] + presets.map(\.modeTitle) + [FanitoLocalization.string("Manual")],
+                      selected: modes.firstIndex(of: controller.mode) ?? -1, opening: opening)
+        let top = updateInfo(at: picker.frame.maxY, values: values)
+        let relocalize = language != FanitoLocalization.currentLanguage
+        language = FanitoLocalization.currentLanguage
+        if relocalize || service?.state != controller.serviceState {
+            service = nil
+            switch controller.serviceState {
+            case .notInstalled, .requiresApproval, .unavailable:
+                service = FanServiceCard(controller: controller)
+            case .ready, .checking: break
+            }
         }
-        .lineLimit(1)
-        .fixedSize()
-        .foregroundStyle(selected ? FanitoPalette.foreground : FanitoPalette.foregroundSecondary)
-        .padding(.horizontal, padding)
-        .frame(maxWidth: .infinity)
-        .frame(height: 22)
-        .fanitoHoverHighlight(in: RoundedRectangle(cornerRadius: 6, style: .continuous), isEnabled: !selected)
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        Button(action: action) {
-            label.background {
-                if selected {
-                    FanitoFrostedSelection(cornerRadius: 6)
-                        .matchedGeometryEffect(id: variant, in: modeSelection)
+        if relocalize || error?.message != controller.lastError {
+            error = nil
+            if let message = controller.lastError {
+                error = FanErrorCard(message: message) { [weak controller] in
+                    guard let controller, controller.lastError == message else { return }
+                    controller.dismissError()
                 }
             }
         }
-        .buttonStyle(FanitoPressButtonStyle(scale: 0.96))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        let cards: [NSView] = [service, error].compactMap { $0 }
+        let cardsHeight = cards.reduce(CGFloat.zero) { $0 + 10 + $1.frame.height }
+        let target = NSRect(x: 0, y: top, width: width, height: cardsHeight)
+        // 比较目标而非动画中的当前高度，避免采样刷新重启动画。
+        guard opening || target != disclosureFrame || cards != disclosures.rootView.cards else { return }
+        disclosureFrame = target
+        disclosures.rootView = FanDisclosures(cards: cards, animated: animate)
+        if animate {
+            // 容器保留退场所需的空间。只让外层高度回弹，避免空卡片区越过零高度。
+            disclosures.frame.size.height = max(disclosures.frame.height, target.height)
+            NSAnimationContext.animate(FanitoMotion.disclosure) {
+                disclosures.frame.origin = target.origin
+                frame.size.height = target.maxY
+            } completion: { [weak self] in
+                guard let self, disclosureFrame == target else { return }
+                disclosures.frame = target
+            }
+        } else {
+            disclosures.frame = target
+            frame.size.height = target.maxY
+        }
     }
 
-    // MARK: 说明行
+    @objc private func adjustSpeed(_ slider: FanSlider) {
+        let fans = controller.fans
+        guard wasActive, controller.mode == .manual, !slider.isHidden,
+              let index = readouts.firstIndex(where: { $0.slider === slider }),
+              fans.indices.contains(index), fans[index].index == slider.tag else { return }
+        let value = slider.doubleValue.rounded()
+        let linked = controller.syncManualFans
+        for (row, fan) in zip(readouts, fans) where linked || fan.index == slider.tag {
+            row.preview(value, for: fan)
+        }
+        guard !slider.dragging else { return }
+        if linked { controller.setManualPercent(value) }
+        else { controller.setManualPercent(value, forFan: slider.tag) }
+    }
 
-    @ViewBuilder
-    private var infoRow: some View {
-        switch fanController.mode {
+    /// 区分用户选择的模式和硬件已确认的模式。交还、等待授权或写入失败时不误报。
+    private func updateInfo(at top: CGFloat, values: [Double?]) -> CGFloat {
+        let applying = controller.isApplying
+        var text = ""
+        var trailing = ""
+        var highlight: String?
+        switch controller.mode {
         case .automatic:
-            if fanController.isApplying {
-                // 交还还在进行（包括首次接管途中就点了自动），右侧转圈写「正在交还」，不先说 macOS 在调节
-                infoLine { EmptyView() }
-            } else if !fanController.isControlling {
-                infoLine {
-                    Text(FanitoLocalization.string("macOS adjusts on its own; fans may stop when it is cool"))
-                }
-            } else {
-                // 交还没被硬件确认，风扇仍在 Fanito 手里，原因看下面的出错提示
-                infoLine {
-                    Text(FanitoLocalization.string("Not handed back yet; Fanito is still controlling the fans"))
-                }
+            if !applying {
+                text = FanitoLocalization.string(controller.isControlling
+                    ? "Not handed back yet; Fanito is still controlling the fans"
+                    : "macOS adjusts on its own; fans may stop when it is cool")
             }
         case .preset(let id):
-            infoLine {
-                if isPresetInEffect || fanController.isApplying {
-                    presetSummary(id)
-                } else {
-                    // 还没写进硬件（服务等批准、写入失败在重试）：不说正在按温度调节，也不断言风扇归谁，原因看下面的提示
-                    Text(FanitoLocalization.string("Not applied yet"))
+            if controller.activeMode == controller.mode || applying {
+                let source = controller.curve(for: id).sensor.title
+                let temperature = controller.controlTemperature.map(PanelFormat.degrees) ?? "—"
+                text = FanitoLocalization.format("Adjusting by %@ at %@", source, temperature)
+                highlight = temperature
+                let rpms = values.compactMap { $0.map(PanelFormat.rpm) }
+                if !rpms.isEmpty && rpms.count == values.count {
+                    trailing = FanitoLocalization.format("Target %@", rpms.joined(separator: " · "))
                 }
+            } else {
+                text = FanitoLocalization.string("Not applied yet")
             }
-        case .manual:
-            if fanController.isApplying {
-                infoLine { EmptyView() }
+        case .manual: break
+        }
+        if applying {
+            trailing = FanitoLocalization.string(controller.mode == .automatic ? "Handing back to macOS…" : "Applying…")
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+        }
+        summary.isHidden = text.isEmpty
+        targets.isHidden = trailing.isEmpty
+        guard !text.isEmpty || !trailing.isEmpty else { return top }
+        targets.stringValue = trailing
+        targets.sizeToFit()
+        let rightWidth = trailing.isEmpty ? 0 : min(bounds.width - 30, targets.frame.width)
+        targets.frame = NSRect(x: bounds.width - 2 - rightWidth, y: top + 8, width: rightWidth, height: 14)
+        spinner.frame = NSRect(x: targets.frame.minX - 15, y: top + 9, width: 12, height: 12)
+        let line = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.fanito(ofSize: 11), .foregroundColor: FanitoPalette.foregroundSecondary
+        ])
+        if let highlight {
+            let range = (text as NSString).range(of: highlight, options: .backwards)
+            if range.location != NSNotFound {
+                line.addAttributes([.font: NSFont.fanito(ofSize: 11, weight: .semibold),
+                                    .foregroundColor: FanitoPalette.foreground], range: range)
             }
         }
-    }
-
-    private func infoLine<Leading: View>(@ViewBuilder leading: () -> Leading) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            leading()
-                .lineLimit(2)
-            Spacer(minLength: 0)
-            if fanController.isApplying {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini)
-                    Text(FanitoLocalization.string(
-                        fanController.mode == .automatic ? "Handing back to macOS…" : "Applying…"
-                    ))
-                }
-                .fixedSize()
-            } else if isPresetInEffect, let targets = targetsText {
-                Text(targets)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-        }
-        .font(.system(size: 11))
-        .foregroundStyle(FanitoPalette.foregroundSecondary)
-        .padding(.horizontal, 4)
-        .padding(.top, 8)
-    }
-
-    /// 选中的预设已经由硬件确认生效。
-    private var isPresetInEffect: Bool {
-        if case .preset = fanController.mode { return fanController.activeMode == fanController.mode }
-        return false
-    }
-
-    private func presetSummary(_ id: CoolingPresetID) -> Text {
-        let source = fanController.curve(for: id).sensor.title
-        let temperature = fanController.controlTemperature.map(PanelFormat.degrees) ?? "—"
-        var text = AttributedString(FanitoLocalization.format("Adjusting by %@ at %@", source, temperature))
-        if let range = text.range(of: temperature) {
-            text[range].font = .system(size: 11, weight: .semibold)
-            text[range].foregroundColor = FanitoPalette.foreground
-        }
-        return Text(text)
-    }
-
-    /// 「目标 2400 · 2600」；有风扇读不到目标时不显示
-    private var targetsText: String? {
-        let values = fanController.fans.enumerated().compactMap { offset, fan in
-            targetRPM(fan, offset: offset)
-        }
-        guard !values.isEmpty, values.count == fanController.fans.count else { return nil }
-        return FanitoLocalization.format("Target %@", values.map(PanelFormat.rpm).joined(separator: " · "))
-    }
-
-    // MARK: 控制服务
-
-    private var showsServiceCard: Bool {
-        switch fanController.serviceState {
-        // 没装好就调不了风扇，提示不给关
-        case .notInstalled, .requiresApproval, .unavailable: true
-        case .checking, .ready: false
-        }
+        summary.attributedStringValue = line
+        let width = bounds.width - 4 - rightWidth - (applying ? 17 : 0) - (trailing.isEmpty ? 0 : 8)
+        let measured = summary.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 32)).height ?? 14
+        let height = min(28, max(14, ceil(measured)))
+        summary.frame = NSRect(x: 2, y: top + 8, width: width, height: height)
+        return summary.frame.maxY
     }
 }
 
-/// 模式胶囊的排布：各段按自然宽度排，富余宽度平均分给每段
-private struct FanModeRowLayout: Layout {
-    private let spacing: CGFloat = 2
+/// 管理服务和错误提示的插入、移除和重排。
+private struct FanDisclosures: View {
+    let cards: [NSView]
+    let animated: Bool
 
-    private func natural(_ subviews: Subviews) -> (widths: [CGFloat], total: CGFloat) {
-        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
-        return (widths, widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)))
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let total = natural(subviews).total
-        return CGSize(width: max(proposal.width ?? total, total), height: 22)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let (widths, total) = natural(subviews)
-        guard !subviews.isEmpty else { return }
-        let extra = max(0, bounds.width - total) / CGFloat(subviews.count)
-        var x = bounds.minX
-        for (index, subview) in subviews.enumerated() {
-            let width = widths[index] + extra
-            subview.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
-                          proposal: ProposedViewSize(width: width, height: 22))
-            x += width + spacing
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(cards, id: \.self) { card in
+                Card(view: card)
+                    .frame(width: card.frame.width, height: card.frame.height)
+                    .padding(.top, 10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+            }
         }
+        .fixedSize()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(animated ? FanitoMotion.disclosure : nil, value: cards)
+    }
+
+    private struct Card: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
+    }
+}
+
+/// 风扇模式共用一个底槽，温度时间范围各段独立。长预设统一缩小字号后仍放不下就横向滚动。
+final class PanelSegments: NSView {
+    enum Style { case mode, range }
+    let style: Style
+    var onSelect: ((Int) -> Void)?
+    private let scrollView = NSScrollView()
+    private let row = NSView()
+    private let highlight = NSView()
+    private var buttons: [PanelButton] = []
+    private var titles: [String] = []
+    private var selected = -1
+    private var available: CGFloat = 0
+
+    init(style: Style) {
+        self.style = style
+        super.init(frame: .zero)
+        wantsLayer = true
+        if style != .range {
+            scrollView.drawsBackground = false
+            scrollView.documentView = row
+            addSubview(scrollView)
+        } else {
+            addSubview(row)
+        }
+        row.wantsLayer = true
+        highlight.wantsLayer = true
+        highlight.layer?.cornerRadius = 6
+        highlight.layer?.cornerCurve = .continuous
+        highlight.layer?.borderWidth = 0.5
+        highlight.layer?.shadowColor = NSColor.black.cgColor
+        highlight.layer?.shadowOpacity = 0.08
+        highlight.layer?.shadowOffset = CGSize(width: 0, height: -1)
+        highlight.layer?.shadowRadius = 2
+        row.addSubview(highlight)
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            highlight.layer?.backgroundColor = FanitoPalette.chipSelected.cgColor
+            highlight.layer?.borderColor = FanitoPalette.chipSelectedBorder.cgColor
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        FanitoPalette.chip.setFill()
+        if style != .range {
+            let radius: CGFloat = 9
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
+            border.lineWidth = 0.5
+            FanitoPalette.panelLine.setStroke()
+            border.stroke()
+        } else {
+            for button in buttons { NSBezierPath(roundedRect: button.frame, xRadius: 6, yRadius: 6).fill() }
+        }
+    }
+
+    func update(titles: [String], selected: Int, opening: Bool = false) {
+        let grouped = style != .range
+        let inset: CGFloat = 3
+        let width = grouped ? bounds.width - 2 * inset : 0
+        let height: CGFloat = grouped ? bounds.height - 2 * inset : 22
+        let rebuild = titles != self.titles || available != width
+        guard rebuild || selected != self.selected || opening else { return }
+        let animate = !rebuild && !opening && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let gap: CGFloat = grouped ? 2 : 4
+        let spacing = gap * CGFloat(max(0, titles.count - 1))
+        func widths(_ size: CGFloat, padding: CGFloat) -> [CGFloat] {
+            let font = NSFont.fanito(ofSize: size, weight: .semibold)
+            return titles.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) + padding * 2 }
+        }
+        var size: CGFloat = grouped ? 11.5 : 11
+        var lengths = widths(size, padding: 8)
+        if grouped && lengths.reduce(0, +) + spacing > width {
+            size = 10.5
+            lengths = widths(size, padding: 5)
+        }
+        let total = lengths.reduce(0, +) + spacing
+        let extra = max(0, width - total) / CGFloat(max(1, titles.count))
+        row.frame = NSRect(x: 0, y: 0, width: max(total, width), height: height)
+        if grouped { scrollView.frame = bounds.insetBy(dx: inset, dy: inset) }
+        else { setFrameSize(row.frame.size) }
+        if rebuild {
+            buttons.forEach { $0.removeFromSuperview() }
+            buttons = titles.enumerated().map { index, title in
+                let button = PanelButton(title: title, size: size, radius: 6) { [weak self] in self?.onSelect?(index) }
+                button.plain = true
+                button.pressScale = 0.96
+                row.addSubview(button)
+                return button
+            }
+            needsDisplay = true
+        }
+        var x: CGFloat = 0
+        for (index, button) in buttons.enumerated() {
+            let isSelected = selected == index
+            button.frame = NSRect(x: x, y: 0, width: lengths[index] + extra, height: height)
+            button.selected = isSelected
+            button.setAccessibilitySelected(isSelected)
+            button.contentTintColor = isSelected ? FanitoPalette.foreground : FanitoPalette.foregroundSecondary
+            button.font = .fanito(ofSize: size, weight: isSelected ? .semibold : grouped ? .medium : .regular)
+            button.needsDisplay = true
+            x = button.frame.maxX + gap
+        }
+        self.titles = titles
+        self.selected = selected
+        available = width
+        highlight.isHidden = !buttons.indices.contains(selected)
+        guard !highlight.isHidden else { return }
+        let target = buttons[selected].frame
+        let origin = NSPoint(x: min(max(0, target.midX - width / 2), max(0, total - width)), y: 0)
+        if animate {
+            NSAnimationContext.animate(FanitoMotion.standard) {
+                highlight.frame = target
+                if grouped { scrollView.contentView.animator().setBoundsOrigin(origin) }
+            }
+        } else {
+            highlight.frame = target
+            if grouped { scrollView.contentView.scroll(to: origin) }
+        }
+        if grouped { scrollView.reflectScrolledClipView(scrollView.contentView) }
     }
 }

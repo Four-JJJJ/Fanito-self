@@ -1,158 +1,123 @@
-import SwiftUI
+import AppKit
 
-/// 「预设」小节：每行 4 格等宽，预设小卡在前；还能新建时末尾放一个同样宽的「+」。
-struct FanPresetSection: View {
-    @Binding var editingID: CoolingPresetID
-    let actions: FanPresetActions
-    @EnvironmentObject private var fanController: FanController
+/// 每行四格；保留旧版本已建的多个自定义预设。
+final class FanPresetSection: NSView {
+    override var isFlipped: Bool { true }
+    private var buttons: [FanPresetTile] = []
 
-    private static let columns = 4
-    private static let spacing: CGFloat = 6
-
-    /// 一格：预设小卡或「+」。
-    private enum Cell {
-        case preset(FanPreset)
-        case new
-    }
-
-    private var canCreate: Bool {
-        fanController.presets.filter { !$0.isBuiltIn }.count < CustomPresetRules.maximumCount
-    }
-
-    /// 每行 4 格，超出才换行（1.2.0 时建的多个自定义预设）。
-    private var rows: [[Cell]] {
-        let all = fanController.presets.map(Cell.preset) + (canCreate ? [Cell.new] : [])
-        return stride(from: 0, to: all.count, by: Self.columns).map {
-            Array(all[$0..<min($0 + Self.columns, all.count)])
-        }
-    }
-
-    private func tile(_ preset: FanPreset) -> some View {
-        FanPresetTile(preset: preset, isEditing: preset.id == editingID) {
-            editingID = preset.id
-        }
-        .contextMenu {
-            if !preset.isBuiltIn {
-                Button(FanitoLocalization.string("Rename…")) { actions.rename(preset) }
-                Button(FanitoLocalization.string("Delete…"), role: .destructive) { actions.delete(preset) }
+    init(presets: [FanPreset], editing: CoolingPresetID, page: FanSettings) {
+        super.init(frame: .zero)
+        let canCreate = presets.filter { !$0.isBuiltIn }.count < CustomPresetRules.maximumCount
+        var y: CGFloat = 0
+        let width: CGFloat = (600 - 3 * 6) / 4
+        let count = presets.count + (canCreate ? 1 : 0)
+        for start in stride(from: 0, to: count, by: 4) {
+            let row = (start..<min(start + 4, count)).map { index in
+                let preset = index < presets.count ? presets[index] : nil
+                return FanPresetTile(preset: preset, editing: preset?.id == editing, page: page)
             }
-        }
-    }
-
-    /// 只有「+」的格子，宽高和小卡一致。
-    private var newButton: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
-            if let id = fanController.createPreset() { editingID = id }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay {
-                    shape.strokeBorder(
-                        FanitoSettingsTheme.primaryText.opacity(0.22),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
-                }
-                .fanitoHoverHighlight(in: shape)
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .fanitoPointingHand()
-        .help(FanitoLocalization.string("New preset"))
-        .accessibilityLabel(FanitoLocalization.string("New preset"))
-    }
-
-    var body: some View {
-        VStack(spacing: Self.spacing) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: Self.spacing) {
-                    ForEach(0..<Self.columns, id: \.self) { column in
-                        if column < row.count {
-                            switch row[column] {
-                            case .preset(let preset): tile(preset)
-                            case .new: newButton
-                            }
-                        } else {
-                            Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
-                        }
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
+            let height: CGFloat = row.contains { $0.needsTwoLines(width: width) } ? 70 : 54
+            for (column, button) in row.enumerated() {
+                button.frame = NSRect(x: CGFloat(column) * (width + 6), y: y, width: width, height: height)
+                addSubview(button)
+                buttons.append(button)
             }
+            y += height + 6
+        }
+        setFrameSize(NSSize(width: 600, height: max(0, y - 6)))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(_ presets: [FanPreset]) {
+        for (button, preset) in zip(buttons, presets) where button.preset != preset {
+            button.preset = preset
         }
     }
 }
 
-/// 一张预设小卡：名字、运行标记，第二行是曲线概况。
-private struct FanPresetTile: View {
-    let preset: FanPreset
-    let isEditing: Bool
-    let action: () -> Void
-
-    /// 13pt 名字一行的高度
-    private static let firstLineHeight: CGFloat = 16
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
-                // 名字放不下时折成两行（如英文 Strong Cooling），标记对齐第一行
-                HStack(alignment: .top, spacing: 6) {
-                    Text(preset.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(FanitoSettingsTheme.primaryText)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    FanPresetMarks(preset: preset)
-                        .frame(height: Self.firstLineHeight)
-                }
-                Text(FanPresetMarks.summary(preset))
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(FanitoSettingsTheme.secondaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 10)
-            // 同一排小卡一样高
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // 正在编辑：换成控件底色，不加描边
-            .background(isEditing ? FanitoSettingsTheme.controlFill : FanitoSettingsTheme.surface, in: shape)
-            .overlay {
-                if !isEditing { shape.strokeBorder(FanitoSettingsTheme.border, lineWidth: 0.5) }
-            }
-            .fanitoHoverHighlight(in: shape, onTop: true)
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .fanitoPointingHand()
-        .accessibilityLabel(preset.title)
-        .accessibilityAddTraits(isEditing ? .isSelected : [])
-        .accessibilityValue(preset.isRunning ? FanitoLocalization.string("Running") : "")
-    }
-}
-
-/// 小卡上运行中的绿点和第二行的曲线概况文字。
-struct FanPresetMarks: View {
-    let preset: FanPreset
-
-    var body: some View {
-        if preset.isRunning {
-            Circle().fill(FanitoSettingsTheme.accent).frame(width: 6, height: 6)
-                .help(FanitoLocalization.string("Running"))
+private final class FanPresetTile: SettingsButton {
+    override var isFlipped: Bool { true }
+    private let editing: Bool
+    var preset: FanPreset? {
+        didSet {
+            updateAccessibility()
+            needsDisplay = true
         }
     }
 
-    /// 「最高 85% · 40° 起转」
-    static func summary(_ preset: FanPreset) -> String {
-        FanitoLocalization.format(
-            "Max %d%% · from %d°",
-            Int(preset.curve.peakPercent.rounded()),
-            Int((preset.curve.startCelsius ?? FanCurveProfile.minimumCelsius).rounded())
-        )
+    init(preset: FanPreset?, editing: Bool, page: FanSettings) {
+        self.preset = preset
+        self.editing = editing
+        super.init("", font: titleFont, size: .zero, cornerRadius: 10, hoverOpacity: preset == nil ? 0.08 : 0.05)
+        onPress = { [weak page, weak self] in page?.editPreset(self?.preset?.id) }
+        if let preset { menu = page.presetMenu(for: preset.id) }
+        updateAccessibility()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func updateAccessibility() {
+        setAccessibilityLabel(preset?.title ?? FanitoLocalization.string("New preset"))
+        setAccessibilitySelected(editing)
+        let value = preset?.isRunning == true ? FanitoLocalization.string("Running") : nil
+        setAccessibilityValue(value)
+        toolTip = preset == nil ? FanitoLocalization.string("New preset") : value
+    }
+
+    private let titleFont = NSFont.fanito(ofSize: 13, weight: .semibold)
+
+    func needsTwoLines(width: CGFloat) -> Bool {
+        guard let preset else { return false }
+        return (preset.title as NSString).size(withAttributes: [.font: titleFont]).width > width - (preset.isRunning ? 34 : 22)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = FanitoSettingsTheme.self
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        if let preset {
+            (editing ? theme.controlFill : theme.surface).setFill()
+            shape.fill()
+            if !editing {
+                theme.border.setStroke()
+                shape.lineWidth = 0.5
+                shape.stroke()
+            }
+            if preset.isRunning {
+                theme.accent.setFill()
+                NSBezierPath(ovalIn: NSRect(x: bounds.width - 14, y: 15, width: 6, height: 6)).fill()
+            }
+            let height: CGFloat = needsTwoLines(width: bounds.width) ? 33 : 17
+            let rect = NSRect(x: 8, y: 9, width: bounds.width - (preset.isRunning ? 34 : 22), height: height)
+            (preset.title as NSString).draw(
+                with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: [.font: titleFont, .foregroundColor: theme.primaryText]
+            )
+            let summary = FanitoLocalization.format(
+                "Max %d%% · from %d°", Int(preset.curve.peakPercent.rounded()),
+                Int((preset.curve.startCelsius ?? FanCurveProfile.minimumCelsius).rounded())
+            ) as NSString
+            let font = NSFont.fanitoDigits(ofSize: 11, weight: .regular)
+            let scale = max(0.85, min(1, (bounds.width - 16) / summary.size(withAttributes: [.font: font]).width))
+            summary.draw(at: NSPoint(x: 8, y: rect.maxY + 3), withAttributes: [
+                .font: NSFont.fanitoDigits(ofSize: 11 * scale, weight: .regular),
+                .foregroundColor: theme.secondaryText
+            ])
+        } else {
+            theme.primaryText.opacity(0.22).setStroke()
+            shape.setLineDash([4, 3], count: 2, phase: 0)
+            shape.stroke()
+            let plus = NSBezierPath()
+            plus.move(to: CGPoint(x: bounds.midX - 5, y: bounds.midY))
+            plus.line(to: CGPoint(x: bounds.midX + 5, y: bounds.midY))
+            plus.move(to: CGPoint(x: bounds.midX, y: bounds.midY - 5))
+            plus.line(to: CGPoint(x: bounds.midX, y: bounds.midY + 5))
+            plus.lineWidth = 1.5
+            plus.lineCapStyle = .round
+            theme.secondaryText.setStroke()
+            plus.stroke()
+        }
     }
 }

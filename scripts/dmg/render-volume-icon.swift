@@ -3,7 +3,7 @@
 // 用法：swift render-volume-icon.swift <1024 图标原图> <输出.icns>
 
 import AppKit
-import SwiftUI
+import QuartzCore
 
 let arguments = CommandLine.arguments
 // 文件里可能有多种尺寸，固定取最大的一张，避免拿到小图放大后发糊。
@@ -38,20 +38,21 @@ func render(size: Int) -> Data {
     }
 
     let body = CGRect(x: 100 * scale, y: 100 * scale, width: 824 * scale, height: 824 * scale)
-    let shape = RoundedRectangle(cornerRadius: 185 * scale, style: .continuous).path(in: body).cgPath
+    let icon = CALayer()
+    icon.bounds = CGRect(origin: .zero, size: body.size)
+    icon.cornerCurve = .continuous
+    icon.cornerRadius = 185 * scale
+    icon.masksToBounds = true
+    icon.backgroundColor = NSColor.white.cgColor
+    icon.contents = source
 
     context.saveGState()
     context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 28 * scale,
                       color: NSColor.black.withAlphaComponent(0.3).cgColor)
-    context.addPath(shape)
-    context.setFillColor(NSColor.white.cgColor)
-    context.fillPath()
-    context.restoreGState()
-
-    context.saveGState()
-    context.addPath(shape)
-    context.clip()
-    context.draw(source, in: body)
+    context.translateBy(x: body.minX, y: body.minY)
+    context.beginTransparencyLayer(auxiliaryInfo: nil)
+    icon.render(in: context)
+    context.endTransparencyLayer()
     context.restoreGState()
 
     NSGraphicsContext.restoreGraphicsState()
