@@ -56,7 +56,14 @@ xcodebuild test -project Fanito.xcodeproj -scheme Fanito -destination 'platform=
 ## 发布版本
 
 - 完整发布说明以 `docs/RELEASING.md` 为准；任何发布方式都不得手工修改生成的 `appcast.xml`，不得移动已经发布的版本标签。
-- 发版必须按全局技能 `mac-release` 使用共用脚本 `~/.agents/skills/mac-release/scripts/mac-release <MAJOR.MINOR.PATCH>`（Fanito 的配置在 `scripts/release-config.sh`），不得手工重复脚本中的构建、签名、公证、打包、签名 appcast、打标签和创建 GitHub Release 步骤。
-- 运行发布脚本前，必须确认当前位于 `master`、工作区干净、`HEAD` 已推送并与 `origin/master` 完全一致，`gh auth status` 有效，登录钥匙串内有 Developer ID Application 证书、名为 `notary` 的公证凭据，以及账户名为 `com.seaony.Moni` 的 Sparkle 私钥（和 CodeEdge、Diskit 共用）。
-- 发布脚本会从最新 appcast 推导递增的 bundle build number，构建 `arm64` 与 `x86_64` 通用应用，用 Developer ID 签名并开启 Hardened Runtime，公证并装订 DMG，生成 ZIP 和带 EdDSA 签名的 appcast，完成验证后推送注释标签并创建 GitHub Release；产物保存在 `build/releases/vMAJOR.MINOR.PATCH/`。
-- 发布脚本不会替代源码的 commit 与 `master` push。用户要求“发版本”时，应先完成并推送当前源码提交，再运行发布脚本；脚本中途失败时，修复已确认的失败原因后以同一条命令重跑，它会接着上次的进度。
+- Fanito 已迁移至 Mac mini 的 GitHub Self-hosted Runner 自动发版（`.github/workflows/release.yml` → `Seaony/mac-release-hub`），**不在主力机本地构建、签名或公证发版**；Fanito 专属差异配置仍在 `scripts/release-config.sh`。
+- 正式发版流程：先完成源码提交并推送到 `origin/master`（确保工作区干净、`HEAD == origin/master`），再打注释标签并推送触发 Runner：
+  ```bash
+  git tag -a v<MAJOR.MINOR.PATCH> -m "Fanito <MAJOR.MINOR.PATCH>"
+  git push origin v<MAJOR.MINOR.PATCH>
+  ```
+- 仅试跑（`--dry-run`）或需要附加临时 `RELEASE_NOTE` 时，通过 GitHub Actions 手动触发：
+  ```bash
+  gh workflow run release.yml --ref master -f version=<MAJOR.MINOR.PATCH> -f dry_run=true -f release_note=""
+  ```
+- Runner 会自动在 Mac mini 上推导递增 build number、构建 `arm64`/`x86_64` 通用包、签名、打 DMG、提交 Apple 公证并装订、生成带 EdDSA 签名的 `appcast.xml` 与 GitHub Release；产物与断点缓存保存在 Mac mini 的 `~/release-cache/Fanito/v<版本号>/`。中途因网络或公证排队超时失败时，直接重跑失败的 GitHub Actions run（`gh run rerun <run_id>`），脚本会按 `notary-id` 断点续等。

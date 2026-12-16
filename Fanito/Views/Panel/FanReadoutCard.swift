@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 /// 右列只镜像图标和读数，进度条、最低和最高转速的位置保持不变。
 final class FanReadoutCard: NSView {
