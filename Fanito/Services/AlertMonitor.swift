@@ -1,8 +1,24 @@
 import Foundation
+import os
 import UserNotifications
+
+/// 前台时系统默认不弹横幅也不响，必须由代理明确放行。
+private final class AlertNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
 
 @MainActor
 final class AlertMonitor {
+    private static let log = Logger(subsystem: FanitoService.appBundleID, category: "alerts")
+    private static let notificationDelegate = AlertNotificationDelegate()
+    /// 告警阈值设置页允许的范围
+    static let thresholdRange = 20.0...100.0
     private static let sustainInterval: TimeInterval = 30
     private let defaults: UserDefaults
     private let send: (UNNotificationRequest) -> Void
@@ -32,10 +48,23 @@ final class AlertMonitor {
 
     init(
         defaults: UserDefaults = .standard,
-        send: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }
+        send: ((UNNotificationRequest) -> Void)? = nil
     ) {
         self.defaults = defaults
-        self.send = send
+        if let send {
+            self.send = send
+        } else {
+            // 只有真正走系统通知时才接管代理，测试注入 send 时不碰通知中心
+            let center = UNUserNotificationCenter.current()
+            center.delegate = Self.notificationDelegate
+            self.send = { request in
+                center.add(request) { error in
+                    if let error {
+                        Self.log.error("Alert notification not delivered: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            }
+        }
         reloadPreferences()
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -56,14 +85,17 @@ final class AlertMonitor {
         repeatAlerts = defaults.bool(forKey: PreferenceKey.repeatAlerts)
         alertSounds = defaults.object(forKey: PreferenceKey.alertSounds) == nil
             ? true : defaults.bool(forKey: PreferenceKey.alertSounds)
-        let cpu = defaults.double(forKey: PreferenceKey.cpuAlertThreshold)
-        cpuThreshold = cpu == 0 ? 85 : cpu
-        let memory = defaults.double(forKey: PreferenceKey.memoryAlertThreshold)
-        memoryThreshold = memory == 0 ? 90 : memory
-        let temp = defaults.double(forKey: PreferenceKey.temperatureAlertThreshold)
-        temperatureThreshold = temp == 0 ? 80 : temp
-        let disk = defaults.double(forKey: PreferenceKey.diskAlertThreshold)
-        diskThreshold = disk == 0 ? 90 : disk
+        cpuThreshold = threshold(PreferenceKey.cpuAlertThreshold, default: 85)
+        memoryThreshold = threshold(PreferenceKey.memoryAlertThreshold, default: 90)
+        temperatureThreshold = threshold(PreferenceKey.temperatureAlertThreshold, default: 80)
+        diskThreshold = threshold(PreferenceKey.diskAlertThreshold, default: 90)
+    }
+
+    /// 0、NaN、无穷视为没设；其余钳制到设置页的 20–100。
+    private func threshold(_ key: String, default fallback: Double) -> Double {
+        let value = defaults.double(forKey: key)
+        guard value.isFinite, value != 0 else { return fallback }
+        return min(max(value, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
     }
 
     func resetAfterSleep() {

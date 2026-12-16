@@ -42,7 +42,8 @@ actor SystemSampler {
 
     private struct HostIdentity {
         let details: HostDetails
-        let isM3: Bool
+        let cpuSMCKeyCodes: [UInt32]
+        let gpuSMCKeyCodes: [UInt32]
         let isIntel: Bool
     }
 
@@ -73,24 +74,20 @@ actor SystemSampler {
 
     private static let fanNumKey: UInt32 = 0x464e_756d // "FNum"
     private static let fanForceTestKey: UInt32 = 0x4674_7374 // "Ftst"
+    private static let systemPowerKey: UInt32 = 0x5053_5452 // "PSTR"
     private static let fanKeys: [FanKeyCodes] = (0..<8).map(FanKeyCodes.init)
     private static let physicalMemoryBytes = ProcessInfo.processInfo.physicalMemory
     private static let kernelPageSize = UInt64(vm_kernel_page_size)
 
-    private static let m3CPUKeyCodes: [UInt32] = [
-        "Te05", "Te0L", "Te0P", "Te0S",
-        "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E",
-        "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E",
-    ].compactMap(SMCSensorReader.fourCharacterCode)
-    private static let m3GPUKeyCodes: [UInt32] = [
-        "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A",
-    ].compactMap(SMCSensorReader.fourCharacterCode)
     private static let intelCoreKeyCodes: [UInt32] = (0..<10).compactMap {
         SMCSensorReader.fourCharacterCode("TC\($0)C")
     }
     private static let intelPackageKeyCodes: [UInt32] = [
         "TC0D", "TC0E", "TC0F", "TC0H", "TC0P", "TCAD",
     ].compactMap(SMCSensorReader.fourCharacterCode)
+    private static let intelSSDKeyCodes: [UInt32] = (0..<10).flatMap { index in
+        ["A", "B", "C", "P", "V"].compactMap { SMCSensorReader.fourCharacterCode("TH\(index)\($0)") }
+    }
     private static let intelGPUKeyCodes: [UInt32] = [
         "TCGC", "TG0D", "TGDD", "TG0H", "TG0P",
     ].compactMap(SMCSensorReader.fourCharacterCode)
@@ -175,11 +172,6 @@ actor SystemSampler {
         )?.count ?? 1
     }
 
-    /// 诊断导出按需查询系统电脑名称，不在冷启动热路径同步查询 SCDynamicStore
-    nonisolated static func computerName() -> String {
-        SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ProcessInfo.processInfo.hostName
-    }
-
     /// livePower：菜单栏显示功耗或温度，面板关着也要按预设模式的节奏读温度、功耗这一块
     func sample(
         forceSlowMetrics: Bool = false, livePower: Bool = false,
@@ -240,11 +232,19 @@ actor SystemSampler {
         if didSampleSSD {
             var temp = Double.nan
             var warning: UInt8 = 0
-            if FanitoNVMeSMARTRead(&temp, &warning), temp.isFinite {
+            var isInternal = ObjCBool(false)
+            if FanitoNVMeSMARTRead(&temp, &warning, &isInternal), temp.isFinite {
                 cachedDriveHealth = DriveHealth(
                     smartStatus: warning == 0 ? "Verified" : "Warning",
                     temperatureCelsius: temp,
-                    temperatureIsStale: false
+                    temperatureIsStale: false,
+                    temperatureSource: isInternal.boolValue ? "NVMe SMART (internal)" : "NVMe SMART (external)"
+                )
+            } else if let fallback = sampleSSDFallbackTemperature() {
+                cachedDriveHealth = DriveHealth(
+                    temperatureCelsius: fallback,
+                    temperatureIsStale: false,
+                    temperatureSource: hostIdentity?.isIntel == true ? "SMC TH keys" : "HID NAND"
                 )
             } else {
                 // 读取失败：保留旧值给监控显示，但标成过期，曲线据此走「读不到温度」
@@ -548,7 +548,13 @@ actor SystemSampler {
         guard statfs("/", &st) == 0 else { return nil }
         let blockSize = Int64(st.f_bsize)
         let total = Int64(st.f_blocks) * blockSize
-        let available = Int64(st.f_bavail) * blockSize
+        var available = Int64(st.f_bavail) * blockSize
+        // 访达口径含可清除空间；读不到再用 statfs 的纯空闲量
+        if let important = try? URL(fileURLWithPath: "/").resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage {
+            available = important
+        }
         return [
             VolumeUsage(
                 name: "Macintosh HD",
@@ -646,76 +652,94 @@ actor SystemSampler {
         )
         let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
         let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as Array
-        guard let source = sources.first,
-              let description = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any] else {
-            return PowerUsage(
-                isExternalPowerConnected: telemetry.isExternalPowerConnected,
-                batteryTemperatureCelsius: telemetry.batteryTemperatureCelsius,
-                cycleCount: telemetry.cycleCount,
-                voltageVolts: telemetry.voltageVolts,
-                currentAmps: telemetry.currentAmps,
-                systemLoadWatts: telemetry.systemLoadWatts,
-                adapterInputWatts: telemetry.adapterInputWatts,
-                cpuTemperatureCelsius: thermals.cpu,
-                gpuTemperatureCelsius: thermals.gpu,
-                fans: thermals.fans
-            )
+        let descriptions = sources.compactMap {
+            IOPSGetPowerSourceDescription(snapshot, $0)?.takeUnretainedValue() as? [String: Any]
         }
+        let battery = Self.internalBattery(in: descriptions)
+        // 笔记本优先用电池遥测的整机负载；台式机等没有时读 SMC 的 PSTR
+        let telemetryLoad = SensorLimits.plausibleSystemWatts(telemetry.systemLoadWatts)
+        let systemLoad = telemetryLoad
+            ?? SensorLimits.plausibleSystemWatts(smcReader.value(forKeyCode: Self.systemPowerKey))
+        let systemLoadSource = systemLoad == nil ? nil : (telemetryLoad != nil ? "battery telemetry" : "SMC PSTR")
 
-        let current = description[kIOPSCurrentCapacityKey] as? Double
-        let maximum = description[kIOPSMaxCapacityKey] as? Double
-        let percent: Double? = if let current, let maximum, maximum > 0 {
-            current / maximum * 100
-        } else {
-            nil
-        }
-        let charging = description[kIOPSIsChargingKey] as? Bool ?? false
-        let minutes = description[charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey] as? Int
-
-        return PowerUsage(
-            batteryPercent: percent,
-            isCharging: charging,
-            isExternalPowerConnected: telemetry.isExternalPowerConnected,
-            timeRemainingMinutes: minutes.flatMap { $0 >= 0 ? $0 : nil },
+        var power = PowerUsage(
+            // 没有内置电池的 Mac 一直接着电
+            isExternalPowerConnected: battery == nil ? true : telemetry.isExternalPowerConnected,
             batteryTemperatureCelsius: telemetry.batteryTemperatureCelsius,
             cycleCount: telemetry.cycleCount,
             voltageVolts: telemetry.voltageVolts,
             currentAmps: telemetry.currentAmps,
-            systemLoadWatts: telemetry.systemLoadWatts,
+            systemLoadWatts: systemLoad,
+            systemLoadSource: systemLoadSource,
             adapterInputWatts: telemetry.adapterInputWatts,
-            cpuTemperatureCelsius: thermals.cpu,
-            gpuTemperatureCelsius: thermals.gpu,
+            cpuTemperatureCelsius: thermals.cpu?.value,
+            gpuTemperatureCelsius: thermals.gpu?.value,
+            cpuTemperatureSource: thermals.cpu?.source,
+            gpuTemperatureSource: thermals.gpu?.source,
+            temperatureSensors: (thermals.cpu?.sensors ?? []) + (thermals.gpu?.sensors ?? []),
             fans: thermals.fans
         )
+        guard let battery else { return power }
+
+        let current = battery[kIOPSCurrentCapacityKey] as? Double
+        let maximum = battery[kIOPSMaxCapacityKey] as? Double
+        if let current, let maximum, maximum > 0 {
+            power.batteryPercent = current / maximum * 100
+        }
+        let charging = battery[kIOPSIsChargingKey] as? Bool ?? false
+        let minutes = battery[charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey] as? Int
+        power.isCharging = charging
+        power.timeRemainingMinutes = minutes.flatMap { $0 >= 0 ? $0 : nil }
+        return power
+    }
+
+    /// 只认内置电池：接 UPS 时列表第一项可能是 UPS
+    nonisolated static func internalBattery(in descriptions: [[String: Any]]) -> [String: Any]? {
+        descriptions.first { ($0[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType }
     }
 
     private func sampleThermals(
         readControlState: Bool,
         readTargets: Bool,
         refreshFanCount: Bool
-    ) -> (cpu: Double?, gpu: Double?, fans: [FanUsage]) {
+    ) -> (cpu: TemperatureReading?, gpu: TemperatureReading?, fans: [FanUsage]) {
         var rawCPU = Double.nan
         var rawGPU = Double.nan
-        FanitoAppleSiliconChipTemperatures(&rawCPU, &rawGPU)
-        var cpu: Double? = rawCPU.isFinite ? rawCPU : nil
-        var gpu: Double? = rawGPU.isFinite ? rawGPU : nil
-
-        if cpu == nil, hostIdentity?.isM3 == true {
-            cpu = averageSMCTemperatures(keyCodes: Self.m3CPUKeyCodes)
+        let isIntel = hostIdentity?.isIntel == true
+        // Intel 没有 Apple 芯片的 HID 温度服务，不用白白枚举
+        if !isIntel {
+            FanitoAppleSiliconChipTemperatures(&rawCPU, &rawGPU)
         }
-        if gpu == nil, hostIdentity?.isM3 == true {
-            gpu = averageSMCTemperatures(keyCodes: Self.m3GPUKeyCodes)
-        }
-
-        if hostIdentity?.isIntel == true {
-            if cpu == nil {
-                cpu = averageSMCTemperatures(keyCodes: Self.intelCoreKeyCodes)
-                    ?? averageSMCTemperatures(keyCodes: Self.intelPackageKeyCodes)
+        let tableLabel = { AppleChipSensors.smcTableSource(brand: self.hostIdentity?.details.chip ?? "") }
+        let cpu = AppleChipSensors.resolveCPU(
+            hid: rawCPU.isFinite ? .single(source: "HID MTR", name: "CPU MTR average", value: rawCPU) : nil,
+            keyTable: {
+                guard let keys = self.hostIdentity?.cpuSMCKeyCodes, !keys.isEmpty else { return nil }
+                return self.readSMCTemperatures(keyCodes: keys, source: tableLabel(), label: "CPU")
+            },
+            intel: {
+                guard isIntel else { return nil }
+                return self.readSMCTemperatures(keyCodes: Self.intelCoreKeyCodes, source: "Intel SMC core keys", label: "CPU")
+                    ?? self.readSMCTemperatures(keyCodes: Self.intelPackageKeyCodes, source: "Intel SMC package keys", label: "CPU")
+            },
+            tdie: {
+                // 只在前面都读不到时才枚举 tdie 服务
+                guard !isIntel else { return nil }
+                let rawTdie = FanitoHIDTdieTemperature()
+                return rawTdie.isFinite ? .single(source: "PMU tdie", name: "CPU PMU tdie average", value: rawTdie) : nil
             }
-            if gpu == nil {
-                gpu = averageSMCTemperatures(keyCodes: Self.intelGPUKeyCodes)
+        )
+        let gpu = AppleChipSensors.resolveGPU(
+            hid: rawGPU.isFinite ? .single(source: "HID MTR", name: "GPU MTR average", value: rawGPU) : nil,
+            keyTable: {
+                guard let keys = self.hostIdentity?.gpuSMCKeyCodes, !keys.isEmpty else { return nil }
+                return self.readSMCTemperatures(keyCodes: keys, source: tableLabel(), label: "GPU")
+            },
+            intel: {
+                guard isIntel else { return nil }
+                return self.readSMCTemperatures(keyCodes: Self.intelGPUKeyCodes, source: "Intel SMC GPU keys", label: "GPU")
             }
-        }
+        )
 
         let fans = sampleFans(
             readControlState: readControlState,
@@ -745,7 +769,7 @@ actor SystemSampler {
         result.reserveCapacity(fanCount)
         for index in 0..<fanCount {
             let keys = Self.fanKeys[index]
-            guard let speed = smcReader.value(forKeyCode: keys.actual), speed >= 0 else { continue }
+            guard let speed = smcReader.value(forKeyCode: keys.actual), SensorLimits.isPlausibleFanSpeed(speed) else { continue }
             let name = fanCount == 2
                 ? (index == 0 ? "Left fan" : "Right fan")
                 : "Fan \(index + 1)"
@@ -753,7 +777,7 @@ actor SystemSampler {
             let minRPM: Double?
             if let cached = cachedMinRPM[index] {
                 minRPM = cached
-            } else if let fetched = smcReader.value(forKeyCode: keys.minimum) {
+            } else if let fetched = smcReader.value(forKeyCode: keys.minimum), SensorLimits.isPlausibleFanSpeed(fetched) {
                 cachedMinRPM[index] = fetched
                 minRPM = fetched
             } else {
@@ -763,7 +787,7 @@ actor SystemSampler {
             let maxRPM: Double?
             if let cached = cachedMaxRPM[index] {
                 maxRPM = cached
-            } else if let fetched = smcReader.value(forKeyCode: keys.maximum) {
+            } else if let fetched = smcReader.value(forKeyCode: keys.maximum), SensorLimits.isPlausibleFanSpeed(fetched), fetched > 0 {
                 cachedMaxRPM[index] = fetched
                 maxRPM = fetched
             } else {
@@ -815,16 +839,35 @@ actor SystemSampler {
         return result
     }
 
+    /// SMART 读不到时的兜底：Apple 芯片读内置闪存的 HID 温度，Intel 读 SMC 的 TH 系列键
+    private func sampleSSDFallbackTemperature() -> Double? {
+        if hostIdentity?.isIntel == true {
+            return averageSMCTemperatures(keyCodes: Self.intelSSDKeyCodes)
+        }
+        let nand = FanitoHIDNANDTemperature()
+        return nand.isFinite ? nand : nil
+    }
+
     private func averageSMCTemperatures(keyCodes: [UInt32]) -> Double? {
-        var sum = 0.0
-        var count = 0
+        readSMCTemperatures(keyCodes: keyCodes, source: "", label: "")?.value
+    }
+
+    /// 读一组 SMC 温度键，只保留有效读数；返回的传感器就是参与平均的那些
+    private func readSMCTemperatures(keyCodes: [UInt32], source: String, label: String) -> TemperatureReading? {
+        var sensors: [TemperatureSensor] = []
         for code in keyCodes {
-            if let value = smcReader.value(forKeyCode: code), value >= 10, value <= 110 {
-                sum += value
-                count += 1
+            if let value = smcReader.value(forKeyCode: code), SensorLimits.temperature.contains(value) {
+                sensors.append(TemperatureSensor(name: label + " " + Self.keyName(code), valueCelsius: value))
             }
         }
-        return count > 0 ? sum / Double(count) : nil
+        return TemperatureReading(source: source, sensors: sensors)
+    }
+
+    private static func keyName(_ code: UInt32) -> String {
+        String(unsafeUninitializedCapacity: 4) { buffer in
+            for index in 0..<4 { buffer[index] = UInt8(truncatingIfNeeded: code >> UInt32(24 - 8 * index)) }
+            return 4
+        }
     }
 
     /// 仅缓存成功查找到的电池服务句柄；首次查找返回 0 时不锁死，后续外设刷新自动重试
@@ -954,17 +997,20 @@ actor SystemSampler {
                 }
                 continue
             }
-            guard let value = IORegistryEntryCreateCFProperty(
-                service,
-                "PerformanceStatistics" as CFString,
-                kCFAllocatorDefault,
-                0
-            )?.takeRetainedValue() as? [String: Any] else {
-                continue
+            let statistics = registryProperty(service, "PerformanceStatistics" as CFString) as? [String: Any]
+            let agc = registryProperty(service, "AGCInfo" as CFString) as? [String: Any]
+            if let value = Self.gpuUtilization(statistics: statistics, agcInfo: agc) {
+                utilization = max(utilization ?? 0, value)
             }
-            utilization = max(utilization ?? 0, (value["Device Utilization %"] as? NSNumber)?.doubleValue ?? 0)
         }
         return GPUUsage(utilizationPercent: utilization)
+    }
+
+    /// 双显卡机型的独显休眠时统计是陈旧的，跳过；两个占用键都没有就当没读到，不当 0
+    nonisolated static func gpuUtilization(statistics: [String: Any]?, agcInfo: [String: Any]?) -> Double? {
+        if let poweredOff = agcInfo?["poweredOffByAGC"] as? NSNumber, poweredOff.intValue != 0 { return nil }
+        guard let statistics else { return nil }
+        return ((statistics["Device Utilization %"] ?? statistics["GPU Activity(%)"]) as? NSNumber)?.doubleValue
     }
 
     // MARK: - 主机信息（仅启动初始化一次）
@@ -972,7 +1018,6 @@ actor SystemSampler {
     private static func loadHostIdentity() -> HostIdentity {
         let chip = sysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
         let details = HostDetails(
-            // 电脑名称仅诊断导出按需通过 SystemSampler.computerName() 读取，避免冷启动阻塞
             name: "",
             model: sysctlString("hw.model") ?? "Mac",
             chip: chip,
@@ -981,26 +1026,28 @@ actor SystemSampler {
             uptime: ProcessInfo.processInfo.systemUptime,
             loadAverages: [0, 0, 0],
             processorCount: ProcessInfo.processInfo.processorCount,
-            efficiencyCores: loadEfficiencyCores()
+            coreKinds: loadCoreKinds(chip: chip)
         )
         return HostIdentity(
             details: details,
-            isM3: chip.contains("M3"),
+            cpuSMCKeyCodes: (AppleChipSensors.smcKeys(brand: chip)?.cpu ?? []).compactMap(SMCSensorReader.fourCharacterCode),
+            gpuSMCKeyCodes: (AppleChipSensors.smcKeys(brand: chip)?.gpu ?? []).compactMap(SMCSensorReader.fourCharacterCode),
             isIntel: chip.hasPrefix("Intel")
         )
     }
 
-    /// 哪些逻辑核是能效核：设备树 cpus 下每个核心有 cluster-type（E 或 P）和 logical-cpu-id；
-    /// Intel 没有这两项，返回空数组，界面就不分组
-    private static func loadEfficiencyCores() -> [Int] {
+    /// 每个逻辑核的类型：设备树 cpus 下每个核心有 cluster-type（E、P 或 M）和 logical-cpu-id；
+    /// Intel 没有这两项，返回空字典，界面就不分组
+    private static func loadCoreKinds(chip: String) -> [Int: CPUCoreKind] {
+        let generation = AppleChipSensors.generation(brand: chip)
         let cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
-        guard cpus != 0 else { return [] }
+        guard cpus != 0 else { return [:] }
         defer { IOObjectRelease(cpus) }
         var iterator: io_iterator_t = 0
-        guard IORegistryEntryGetChildIterator(cpus, kIODeviceTreePlane, &iterator) == KERN_SUCCESS else { return [] }
+        guard IORegistryEntryGetChildIterator(cpus, kIODeviceTreePlane, &iterator) == KERN_SUCCESS else { return [:] }
         defer { IOObjectRelease(iterator) }
 
-        var cores: [Int] = []
+        var cores: [Int: CPUCoreKind] = [:]
         var entry = IOIteratorNext(iterator)
         while entry != 0 {
             defer {
@@ -1009,12 +1056,13 @@ actor SystemSampler {
             }
             let type = IORegistryEntryCreateCFProperty(entry, "cluster-type" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? Data
-            guard type?.first == UInt8(ascii: "E"),
+            guard let first = type?.first,
+                  let kind = CPUCoreKind.classify(clusterType: first, generation: generation),
                   let id = registryInteger(entry, "logical-cpu-id")
             else { continue }
-            cores.append(id)
+            cores[id] = kind
         }
-        return cores.sorted()
+        return cores
     }
 
     /// 设备树里的整数有的是数字、有的是小端字节
@@ -1031,5 +1079,118 @@ actor SystemSampler {
         var buffer = [CChar](repeating: 0, count: size)
         guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
         return String(cString: buffer)
+    }
+}
+
+/// 按芯片代际选 SMC 温度键表。各代键名重叠但含义不同，只能按代际单独读，不能合并
+nonisolated enum AppleChipSensors {
+    /// "Apple M5 Pro" 的代数 5；"M1" 不会误配 "M10"
+    static func generation(brand: String) -> Int? {
+        guard brand.hasPrefix("Apple M") else { return nil }
+        let rest = brand.dropFirst("Apple M".count)
+        let digits = rest.prefix { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty, rest.dropFirst(digits.count).first.map({ $0 == " " }) ?? true else { return nil }
+        return Int(digits)
+    }
+
+    static func smcKeys(brand: String) -> (cpu: [String], gpu: [String])? {
+        if brand.contains("A18 Pro") {
+            return (["Te05", "Te0S", "Tp05", "Tp0D"], ["Tg05", "Tg0D", "Tg0L", "Tg0e"])
+        }
+        guard let generation = generation(brand: brand) else { return nil }
+        // 同代里 Pro/Max/Ultra 与基础款的 GPU 键不同
+        let isBase = !brand.split(separator: " ").contains { ["Pro", "Max", "Ultra"].contains($0) }
+        switch generation {
+        case 1:
+            return (["Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0X", "Tp0b"],
+                    ["Tg05", "Tg0D", "Tg0L", "Tg0T"])
+        case 2:
+            return (["Tp1h", "Tp1t", "Tp1p", "Tp1l", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0X", "Tp0b", "Tp0f", "Tp0j"],
+                    ["Tg0f", "Tg0j"])
+        case 3:
+            return (["Te05", "Te0L", "Te0P", "Te0S",
+                     "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E",
+                     "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E"],
+                    ["Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A"])
+        case 4:
+            return (["Te05", "Te0S", "Te09", "Te0H", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0V", "Tp0Y", "Tp0b", "Tp0e"],
+                    ["Tg0K", "Tg0L", "Tg0d", "Tg0e", "Tg0j", "Tg0k"] + (isBase ? ["Tg0G", "Tg0H"] : ["Tg1U", "Tg1k"]))
+        case 5:
+            // 基础版 M5 的键表是 10 键实测，Pro/Max/Ultra 是 18 键布局，GPU 键两者相同
+            return (isBase
+                    ? ["Tp00", "Tp04", "Tp0C", "Tp0G", "Tp0X", "Tp0a", "Tp0y", "Tp12", "Tp16", "Tp1E"]
+                    : ["Tp00", "Tp04", "Tp08", "Tp0C", "Tp0G", "Tp0K", "Tp0O", "Tp0R", "Tp0U",
+                       "Tp0X", "Tp0a", "Tp0d", "Tp0g", "Tp0j", "Tp0m", "Tp0p", "Tp0u", "Tp0y"],
+                    ["Tg0U", "Tg0X", "Tg0d", "Tg0g", "Tg0j", "Tg1Y", "Tg1c", "Tg1g"])
+        case 6:
+            return (["Tp0j", "Tp0g", "Tp09", "Tp07", "Tp0m", "Tp0L", "Tp0I", "Tp0d", "Tp0E",
+                     "Tp0G", "Tp0b", "Tp05", "Te07", "Te08", "Te09", "Te0c", "Te0h", "Te0i"],
+                    ["Tg1e", "Tg0d", "Tg0c", "Tg0b", "Tg1c", "Tg1d", "Tg07", "Tg1f", "Tg09", "Tg0a", "Tg1g", "Tg1h"])
+        default:
+            return nil // 未知新代际不猜键
+        }
+    }
+}
+
+/// 传感器读数的有效范围：范围外的值按读不到处理
+nonisolated enum SensorLimits {
+    /// 满载时 105～110 °C 的读数也要算进平均
+    static let temperature: ClosedRange<Double> = 10...120
+    /// 没有 Mac 会低于 0.5 W，高于 500 W 多半是解码错了
+    static let systemWatts: ClosedRange<Double> = 0.5...500
+
+    static func isPlausibleFanSpeed(_ rpm: Double) -> Bool {
+        rpm.isFinite && rpm >= 0 && rpm < 100_000
+    }
+
+    static func plausibleSystemWatts(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, systemWatts.contains(value) else { return nil }
+        return value
+    }
+}
+
+/// 一次温度读数：实际采用的来源，以及参与平均的有效传感器（HID 与 PMU 只给得出组平均，按一项记录）
+nonisolated struct TemperatureReading: Sendable {
+    let source: String
+    let sensors: [TemperatureSensor]
+    let value: Double
+
+    init?(source: String, sensors: [TemperatureSensor]) {
+        guard !sensors.isEmpty else { return nil }
+        self.source = source
+        self.sensors = sensors
+        value = sensors.reduce(0) { $0 + $1.valueCelsius } / Double(sensors.count)
+    }
+
+    static func single(source: String, name: String, value: Double) -> TemperatureReading? {
+        TemperatureReading(source: source, sensors: [TemperatureSensor(name: name, valueCelsius: value)])
+    }
+}
+
+nonisolated extension AppleChipSensors {
+    /// SMC 键表来源的标注，如 "SMC M5 table"
+    static func smcTableSource(brand: String) -> String {
+        if brand.contains("A18 Pro") { return "SMC A18 Pro table" }
+        guard let generation = generation(brand: brand) else { return "SMC table" }
+        return "SMC M\(generation) table"
+    }
+
+    /// CPU 温度取值顺序：HID MTR → 按代际的 SMC 键表 →（Intel 键表）→ PMU tdie 平均；后面的只在前面都没读到时才执行
+    static func resolveCPU(
+        hid: TemperatureReading?,
+        keyTable: () -> TemperatureReading?,
+        intel: () -> TemperatureReading?,
+        tdie: () -> TemperatureReading?
+    ) -> TemperatureReading? {
+        hid ?? keyTable() ?? intel() ?? tdie()
+    }
+
+    /// GPU 温度取值顺序：HID MTR → 按代际的 SMC 键表 → Intel 键表
+    static func resolveGPU(
+        hid: TemperatureReading?,
+        keyTable: () -> TemperatureReading?,
+        intel: () -> TemperatureReading?
+    ) -> TemperatureReading? {
+        hid ?? keyTable() ?? intel()
     }
 }

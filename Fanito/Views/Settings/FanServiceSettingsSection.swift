@@ -29,6 +29,10 @@ final class FanServiceNotice: NSView {
             title = FanitoLocalization.string("Control service unavailable")
             detail = reason
             symbol = "xmark.shield"
+        case .needsApplicationsFolder:
+            title = FanitoLocalization.string("Move Fanito to Applications first")
+            detail = FanitoLocalization.string("Drag it into the Applications folder, then open it again.")
+            symbol = "exclamationmark.shield"
         case .ready:
             title = ""
             detail = ""
@@ -53,7 +57,7 @@ final class FanServiceNotice: NSView {
             buttons.append(FanitoFlatButton(FanitoLocalization.string("Open System Settings"), prominent: true) {
                 controller.openLoginItemsSettings()
             })
-        case .checking, .ready: break
+        case .checking, .ready, .needsApplicationsFolder: break
         }
 
         let textWidth = 528 - buttons.reduce(0) { $0 + $1.frame.width + 8 } - 8

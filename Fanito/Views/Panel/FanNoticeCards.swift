@@ -11,7 +11,7 @@ final class FanServiceCard: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 368, height: 50))
         let title: String
         let subtitle: String
-        let action: String
+        let action: String?
         let badge: String
         let isError: Bool
         switch state {
@@ -20,6 +20,9 @@ final class FanServiceCard: NSView {
                 FanitoLocalization.string("General › Login Items & Extensions"), "Open", "gearshape.fill", false)
         case .unavailable(let reason):
             (title, subtitle, action, badge, isError) = ("Control service unavailable", reason, "Reinstall", "xmark", true)
+        case .needsApplicationsFolder:
+            (title, subtitle, action, badge, isError) = ("Move Fanito to Applications first",
+                FanitoLocalization.string("Drag it into the Applications folder, then open it again."), nil, "folder.fill", false)
         default:
             (title, subtitle, action, badge, isError) = ("Install the fan control service",
                 FanitoLocalization.string("Fanito needs it to set fan speeds"), "Install", "lock.fill", false)
@@ -51,23 +54,27 @@ final class FanServiceCard: NSView {
             addSubview(retry)
             right = retry.frame.minX - 10
         }
-        let button = PanelButton(title: FanitoLocalization.string(action), prominent: true) { [weak controller, state] in
-            // 退场期间旧按钮仍可能收到松手事件，不能按新状态执行另一种操作。
-            guard let controller, controller.serviceState == state else { return }
-            switch state {
-            case .requiresApproval: controller.openLoginItemsSettings()
-            case .notInstalled, .unavailable: controller.installService()
-            default: break
+        var button: PanelButton?
+        if let action {
+            let actionButton = PanelButton(title: FanitoLocalization.string(action), prominent: true) { [weak controller, state] in
+                // 退场期间旧按钮仍可能收到松手事件，不能按新状态执行另一种操作。
+                guard let controller, controller.serviceState == state else { return }
+                switch state {
+                case .requiresApproval: controller.openLoginItemsSettings()
+                case .notInstalled, .unavailable: controller.installService()
+                default: break
+                }
             }
+            actionButton.pressScale = 0.96
+            let width = ceil((actionButton.title as NSString).size(withAttributes: [.font: actionButton.font!]).width) + 20
+            actionButton.frame = NSRect(x: right - width, y: 13, width: width, height: 24)
+            addSubview(actionButton)
+            button = actionButton
         }
-        button.pressScale = 0.96
-        let width = ceil((button.title as NSString).size(withAttributes: [.font: button.font!]).width) + 20
-        button.frame = NSRect(x: right - width, y: 13, width: width, height: 24)
-        addSubview(button)
 
         let heading = fanText(12.5, .semibold, color: FanitoPalette.foreground)
         heading.stringValue = FanitoLocalization.string(title)
-        heading.frame = NSRect(x: 44, y: 10, width: button.frame.minX - 52, height: 16)
+        heading.frame = NSRect(x: 44, y: 10, width: (button?.frame.minX ?? right) - 52, height: 16)
         // 重装和重试并排时，较宽的等宽字体会挤掉标题末尾。
         let naturalWidth = heading.fittingSize.width
         if naturalWidth > heading.frame.width {

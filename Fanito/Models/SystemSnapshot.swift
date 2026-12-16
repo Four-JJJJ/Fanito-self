@@ -180,6 +180,8 @@ struct DriveHealth: Sendable {
     var totalWrittenBytes: UInt64?
     /// 最近一次读取 SMART 失败，`temperatureCelsius` 是旧值：监控可以照常显示并标过期，风扇曲线不能用。
     var temperatureIsStale = false
+    /// 温度读数的来源："NVMe SMART (internal)"、"NVMe SMART (external)"、"HID NAND"、"SMC TH keys"；读不到为 nil
+    var temperatureSource: String?
 
     nonisolated init(
         model: String? = nil,
@@ -187,9 +189,11 @@ struct DriveHealth: Sendable {
         trimEnabled: Bool? = nil,
         temperatureCelsius: Double? = nil,
         totalWrittenBytes: UInt64? = nil,
-        temperatureIsStale: Bool = false
+        temperatureIsStale: Bool = false,
+        temperatureSource: String? = nil
     ) {
         self.temperatureIsStale = temperatureIsStale
+        self.temperatureSource = temperatureSource
         self.model = model
         self.smartStatus = smartStatus
         self.trimEnabled = trimEnabled
@@ -252,10 +256,15 @@ struct PowerUsage: Sendable {
     var currentAmps: Double?
     /// 整机负载（电池遥测的 SystemLoad）
     var systemLoadWatts: Double?
+    /// 整机负载的来源："battery telemetry" 或 "SMC PSTR"；读不到为 nil
+    var systemLoadSource: String?
     /// 从电源适配器进来的功率（电池遥测的 SystemPowerIn），没插电时是 0
     var adapterInputWatts: Double?
     var cpuTemperatureCelsius: Double?
     var gpuTemperatureCelsius: Double?
+    /// CPU、GPU 温度实际采用的来源，如 "HID MTR"、"SMC M5 table"、"PMU tdie"；没读到时为 nil
+    var cpuTemperatureSource: String?
+    var gpuTemperatureSource: String?
     /// 只含算 CPU、GPU 温度用到的传感器，不是机器上的全部传感器
     var temperatureSensors: [TemperatureSensor]
     var fans: [FanUsage]
@@ -280,9 +289,12 @@ struct PowerUsage: Sendable {
         voltageVolts: Double? = nil,
         currentAmps: Double? = nil,
         systemLoadWatts: Double? = nil,
+        systemLoadSource: String? = nil,
         adapterInputWatts: Double? = nil,
         cpuTemperatureCelsius: Double? = nil,
         gpuTemperatureCelsius: Double? = nil,
+        cpuTemperatureSource: String? = nil,
+        gpuTemperatureSource: String? = nil,
         temperatureSensors: [TemperatureSensor] = [],
         fans: [FanUsage] = [],
         cpuPowerWatts: Double? = nil,
@@ -301,9 +313,12 @@ struct PowerUsage: Sendable {
         self.voltageVolts = voltageVolts
         self.currentAmps = currentAmps
         self.systemLoadWatts = systemLoadWatts
+        self.systemLoadSource = systemLoadSource
         self.adapterInputWatts = adapterInputWatts
         self.cpuTemperatureCelsius = cpuTemperatureCelsius
         self.gpuTemperatureCelsius = gpuTemperatureCelsius
+        self.cpuTemperatureSource = cpuTemperatureSource
+        self.gpuTemperatureSource = gpuTemperatureSource
         self.temperatureSensors = temperatureSensors
         self.fans = fans
         self.cpuPowerWatts = cpuPowerWatts
@@ -353,6 +368,23 @@ struct GPUUsage: Sendable {
     }
 }
 
+/// CPU 核心类型。M5 起设备树的 P 是超级核、M 是性能核；之前 P 是性能核
+nonisolated enum CPUCoreKind: Int, Sendable, Comparable {
+    case superCore, performance, efficiency
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    /// clusterType 是设备树 cluster-type 的首字符；generation 是 Apple M 系列代数
+    static func classify(clusterType: UInt8, generation: Int?) -> CPUCoreKind? {
+        switch clusterType {
+        case UInt8(ascii: "E"): return .efficiency
+        case UInt8(ascii: "M"): return .performance
+        case UInt8(ascii: "P"): return (generation ?? 0) >= 5 ? .superCore : .performance
+        default: return nil
+        }
+    }
+}
+
 struct HostDetails: Sendable {
     var name = ProcessInfo.processInfo.hostName
     var model = "Mac"
@@ -362,8 +394,8 @@ struct HostDetails: Sendable {
     var uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     var loadAverages: [Double] = [0, 0, 0]
     var processorCount = ProcessInfo.processInfo.processorCount
-    /// 能效核的逻辑核编号；Intel 或读不到时为空
-    var efficiencyCores: [Int] = []
+    /// 逻辑核编号对应的核心类型；Intel 或读不到时为空
+    var coreKinds: [Int: CPUCoreKind] = [:]
 
     nonisolated init(
         name: String = ProcessInfo.processInfo.hostName,
@@ -374,7 +406,7 @@ struct HostDetails: Sendable {
         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
         loadAverages: [Double] = [0, 0, 0],
         processorCount: Int = ProcessInfo.processInfo.processorCount,
-        efficiencyCores: [Int] = []
+        coreKinds: [Int: CPUCoreKind] = [:]
     ) {
         self.name = name
         self.model = model
@@ -384,7 +416,7 @@ struct HostDetails: Sendable {
         self.uptime = uptime
         self.loadAverages = loadAverages
         self.processorCount = processorCount
-        self.efficiencyCores = efficiencyCores
+        self.coreKinds = coreKinds
     }
 }
 

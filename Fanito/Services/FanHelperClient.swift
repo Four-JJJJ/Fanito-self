@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// 后台服务调用失败。
 nonisolated struct HelperClientError: LocalizedError, Sendable {
@@ -171,6 +172,7 @@ nonisolated protocol FanHelperControlling: AnyObject, Sendable {
 
 /// 特权后台服务的带类型客户端，断线自动重连。
 nonisolated final class FanHelperClient: FanHelperControlling, @unchecked Sendable {
+    private static let log = Logger(subsystem: FanitoService.appBundleID, category: "xpc")
     private let lock = NSLock()
     private var connection: NSXPCConnection?
     private var connectionGenerations = HelperConnectionGenerations()
@@ -303,7 +305,9 @@ nonisolated final class FanHelperClient: FanHelperControlling, @unchecked Sendab
         continuation: CheckedContinuation<Value, Error>,
         after timeout: TimeInterval? = nil
     ) {
-        gate.scheduleTimeout(after: timeout ?? requestTimeout) { [weak self] in
+        let limit = timeout ?? requestTimeout
+        gate.scheduleTimeout(after: limit) { [weak self] in
+            Self.log.error("XPC request timed out: seconds=\(limit) generation=\(generation)")
             // 只拆掉发起请求的连接，旧请求超时不能中断已经恢复的新连接。
             self?.clearConnection(generation: generation, notify: true, invalidate: true)
             continuation.resume(
@@ -321,6 +325,8 @@ nonisolated final class FanHelperClient: FanHelperControlling, @unchecked Sendab
         error handler: @escaping @Sendable (Error) -> Void
     ) -> FanitoHelperProtocol? {
         return connection.remoteObjectProxyWithErrorHandler { error in
+            let nsError = error as NSError
+            Self.log.error("XPC proxy error: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) message=\(nsError.localizedDescription, privacy: .public)")
             handler(HelperClientError(
                 message: error.localizedDescription,
                 isConnectionFailure: true,
@@ -339,13 +345,16 @@ nonisolated final class FanHelperClient: FanHelperControlling, @unchecked Sendab
         let generation = connectionGenerations.issue()
         newConnection.remoteObjectInterface = NSXPCInterface(with: FanitoHelperProtocol.self)
         newConnection.invalidationHandler = { [weak self] in
+            Self.log.notice("XPC connection invalidated: generation=\(generation)")
             self?.clearConnection(generation: generation, notify: false)
         }
         newConnection.interruptionHandler = { [weak self] in
+            Self.log.error("XPC connection interrupted: generation=\(generation)")
             // 服务进程退出或崩溃：它重启后不记得任何模式，要让持有者重新下发。
             self?.clearConnection(generation: generation, notify: true)
         }
         newConnection.resume()
+        Self.log.notice("XPC connection opened: generation=\(generation)")
         connection = newConnection
         return (newConnection, generation)
     }

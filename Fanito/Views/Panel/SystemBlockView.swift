@@ -101,7 +101,7 @@ final class SystemBlockView: NSView {
             CATransaction.setAnimationTimingFunction(.init(name: .easeOut))
             let snapshot = monitor.snapshot
             if let cores = chart as? CoreBarsGraphic {
-                cores.update(loads: snapshot.cpu.perCore, efficiencyCores: snapshot.host.efficiencyCores, cursor: cursor, tip: tip)
+                cores.update(loads: snapshot.cpu.perCore, coreKinds: snapshot.host.coreKinds, cursor: cursor, tip: tip)
             } else if let memory = chart as? MemoryCellsGraphic {
                 memory.update(memory: snapshot.memory, cursor: cursor, tip: tip)
             } else if let power = chart as? PowerFlowGraphic {
@@ -339,7 +339,7 @@ private final class CoreBarsGraphic: NSView {
         bars.indices.min { abs(bars[$0].frame.midX - point.x) < abs(bars[$1].frame.midX - point.x) }
     }
 
-    func update(loads: [Double], efficiencyCores: [Int], cursor: CGPoint?, tip: ChartTooltipView) {
+    func update(loads: [Double], coreKinds: [Int: CPUCoreKind], cursor: CGPoint?, tip: ChartTooltipView) {
         if bars.count != loads.count {
             wantsLayer = true
             bars.forEach { $0.removeFromSuperlayer() }
@@ -353,13 +353,18 @@ private final class CoreBarsGraphic: NSView {
                 return bar
             }
         }
-        let efficiency = Set(efficiencyCores)
-        let performance = loads.indices.filter { !efficiency.contains($0) }
-        let order = performance + loads.indices.filter { efficiency.contains($0) }
-        let grouped = !performance.isEmpty && performance.count < loads.count
-        let gap: CGFloat = grouped ? 3 : 0
-        let width = max(1, (bounds.width + 2 - gap) / CGFloat(max(1, loads.count)) - 2)
-        func x(_ i: Int) -> CGFloat { CGFloat(i) * (width + 2) + (i < performance.count ? 0 : gap) }
+        // 按 超级核 → 性能核 → 能效核 分组，未知类型的核归入性能核
+        let kinds = loads.indices.map { coreKinds[$0] ?? .performance }
+        let order = loads.indices.sorted { (kinds[$0], $0) < (kinds[$1], $1) }
+        let groupStarts = order.indices.filter { $0 == 0 || kinds[order[$0]] != kinds[order[$0 - 1]] }
+        let grouped = !coreKinds.isEmpty && groupStarts.count > 1
+        let gap: CGFloat = 3
+        let gapCount = CGFloat(grouped ? groupStarts.count - 1 : 0)
+        let width = max(1, (bounds.width + 2 - gap * gapCount) / CGFloat(max(1, loads.count)) - 2)
+        func x(_ i: Int) -> CGFloat {
+            let passed = grouped ? groupStarts.filter { $0 <= i && $0 > 0 }.count : 0
+            return CGFloat(i) * (width + 2) + CGFloat(passed) * gap
+        }
         for (i, bar) in bars.enumerated() {
             bar.frame = CGRect(x: x(i), y: 0, width: width, height: bounds.height)
         }
@@ -377,10 +382,15 @@ private final class CoreBarsGraphic: NSView {
         let name: String
         if !grouped {
             name = FanitoLocalization.format("Core %@", String(i + 1))
-        } else if i < performance.count {
-            name = FanitoLocalization.format("Performance core %d", i + 1)
         } else {
-            name = FanitoLocalization.format("Efficiency core %d", i - performance.count + 1)
+            let start = groupStarts.last { $0 <= i } ?? 0
+            let format: String
+            switch kinds[order[i]] {
+            case .superCore: format = "Super core %d"
+            case .performance: format = "Performance core %d"
+            case .efficiency: format = "Efficiency core %d"
+            }
+            name = FanitoLocalization.format(format, i - start + 1)
         }
         let tooltip = ChartTooltip(rows: [.init(name: name, value: PanelFormat.percent(loads[order[i]]))])
         tip.show(tooltip, in: self, at: CGPoint(x: x(i) + width / 2, y: 0), width: bounds.width)

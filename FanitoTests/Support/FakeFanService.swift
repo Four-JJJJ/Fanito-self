@@ -40,7 +40,9 @@ nonisolated final class FakeHelper: FanHelperControlling, @unchecked Sendable {
     private var restoreOutcomes: [Error?] = []
     private var _writeGate: Gate?
     private var _buildGate: Gate?
+    private var _restoreGate: Gate?
     private var _buildError: Error?
+    private var _reportedBuild = "1"
 
     var onConnectionReset: (@Sendable () -> Void)? {
         get { lock.withLock { _onConnectionReset } }
@@ -64,9 +66,21 @@ nonisolated final class FakeHelper: FanHelperControlling, @unchecked Sendable {
         set { lock.withLock { _buildGate = newValue } }
     }
 
+    /// 之后的交还在放行前一直挂着（模拟服务迟迟不回）。
+    var restoreGate: Gate? {
+        get { lock.withLock { _restoreGate } }
+        set { lock.withLock { _restoreGate = newValue } }
+    }
+
     var buildError: Error? {
         get { lock.withLock { _buildError } }
         set { lock.withLock { _buildError = newValue } }
+    }
+
+    /// 服务自报的构建号；默认和测试宿主 App 的构建号（1）一致。
+    var reportedBuild: String {
+        get { lock.withLock { _reportedBuild } }
+        set { lock.withLock { _reportedBuild = newValue } }
     }
 
     /// 给接下来的写入排结果：nil 是成功，否则抛出这个错误。
@@ -91,17 +105,18 @@ nonisolated final class FakeHelper: FanHelperControlling, @unchecked Sendable {
     }
 
     func restoreAutomatic() async throws {
-        let outcome = lock.withLock { () -> Error? in
+        let (outcome, gate) = lock.withLock { () -> (Error?, Gate?) in
             _restores += 1
-            return restoreOutcomes.isEmpty ? nil : restoreOutcomes.removeFirst()
+            return (restoreOutcomes.isEmpty ? nil : restoreOutcomes.removeFirst(), _restoreGate)
         }
+        if let gate { await gate.wait() }
         if let outcome { throw outcome }
     }
 
     func runningBuild() async throws -> String {
         if let gate = buildGate { await gate.wait() }
         if let error = buildError { throw error }
-        return "1"
+        return reportedBuild
     }
 
     func restoreAutomaticBlocking(timeout: TimeInterval) -> Bool {
@@ -120,15 +135,20 @@ final class FakeServiceManager: FanServiceControlling {
     var onReRegister: (() -> Void)?
     private(set) var openedSettings = false
     private(set) var reRegistrations = 0
+    /// 当前 App 是否在 DMG（只读卷）或 App Translocation 这类临时位置。
+    var runsFromTemporaryLocation = false
+    private(set) var registerCalls = 0
+    private(set) var markedRegistered = 0
 
     func refresh() -> FanServiceRegistration { status }
     func register() throws {
+        registerCalls += 1
         if let registrationError { throw registrationError }
         status = registrationResult
     }
     func openSettings() { openedSettings = true }
     func needsReRegistration(runningBuild: String?) -> Bool { needsUpdate }
-    func markCurrentBundleRegistered() {}
+    func markCurrentBundleRegistered() { markedRegistered += 1 }
     func reRegister() async throws {
         reRegistrations += 1
         try register()
@@ -154,6 +174,11 @@ nonisolated enum FakeFailure {
         HelperClientError(message: HelperControlFailure(
             code: .unlockTimeout, fanIndex: 0, message: "test lockout"
         ).encodedReply())
+    }
+
+    /// 回复一直没到（超时）。
+    static var timeout: Error {
+        HelperClientError(message: "timeout", isConnectionFailure: true, isTimeout: true)
     }
 
     /// Mac 正在睡眠，服务拒绝接管。

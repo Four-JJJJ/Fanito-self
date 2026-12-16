@@ -23,13 +23,4 @@ enum FanitoSystemInfo {
             versionNumber, buildNumber
         )
     }
-
-    nonisolated static func description(language: AppLanguage = FanitoLocalization.currentLanguage) -> String {
-#if arch(arm64)
-        let architecture = FanitoLocalization.string("Apple silicon", language: language)
-#else
-        let architecture = FanitoLocalization.string("Intel", language: language)
-#endif
-        return "\(architecture) · \(versionDescription(language: language))"
-    }
 }

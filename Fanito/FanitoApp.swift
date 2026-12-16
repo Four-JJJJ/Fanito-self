@@ -15,6 +15,7 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
     private var menuLanguage: AppLanguage?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppLifecycleLog.recordLaunch()
         monitor.connect(fanController)
         monitor.$showsLiveData.sink { [weak fanController] in
             fanController?.setShowsLiveData($0)
@@ -33,6 +34,12 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] _ in self?.applyPreferences() }
             .store(in: &subscriptions)
         installMouseMovedRouting()
+        // 再次启动 Fanito（比如从 DMG 里）时，由新进程通知这里打开设置窗口
+        DistributedNotificationCenter.default().addObserver(
+            forName: SingleInstance.openSettingsNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.openSettings() }
+        }
     }
 
     @objc private func togglePanel(_ sender: NSStatusBarButton) {
@@ -113,7 +120,14 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
 
+    /// 菜单栏图标被刘海或过多图标挤掉时，再次打开 App 就进设置窗口。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        AppLifecycleLog.recordNormalExit()
         if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
     }
 

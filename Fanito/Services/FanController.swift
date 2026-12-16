@@ -24,6 +24,8 @@ final class FanController: ObservableObject {
         case ready
         /// 不可用，附原因（含错误码）。
         case unavailable(String)
+        /// App 在 DMG（只读卷）或 App Translocation 里，要先拖进「应用程序」再打开。
+        case needsApplicationsFolder
     }
 
     /// 当前的控制模式。
@@ -44,6 +46,11 @@ final class FanController: ObservableObject {
     /// 安装并注册后台服务。需要用户在系统设置的「登录项」里批准时会自动打开该页。
     /// 服务已注册但连不上（`.unavailable`）时，先注销再重新注册，换一个新的服务进程。
     func installService() {
+        // 在 DMG、App Translocation 里不注册，免得把临时路径记成服务路径
+        guard !serviceManager.runsFromTemporaryLocation else {
+            serviceState = .needsApplicationsFolder
+            return
+        }
         var isUnavailable = false
         if case .unavailable = serviceState { isUnavailable = true }
         serviceState = .checking
@@ -91,7 +98,7 @@ final class FanController: ObservableObject {
         case .requiresApproval:
             serviceState = .requiresApproval
         case .notRegistered:
-            serviceState = .notInstalled
+            serviceState = serviceManager.runsFromTemporaryLocation ? .needsApplicationsFolder : .notInstalled
         case .unavailable:
             serviceState = .unavailable(FanitoLocalization.string("The system reported an unknown service status."))
         }
@@ -216,8 +223,9 @@ final class FanController: ObservableObject {
         handBackTask?.cancel()
         lockoutTask?.cancel()
         let client = helper
+        let timeout = handBackTimeout(isSystemShutdown: isSystemShutdown)
         Task { [weak self] in
-            let failure = await Self.restore(client, timeout: Self.quitHandBackTimeout)
+            let failure = await Self.restore(client, timeout: timeout)
             guard let self else {
                 completion(true)
                 return
@@ -229,20 +237,12 @@ final class FanController: ObservableObject {
             }
             Self.log.error("Hand-back at quit failed: \(failure, privacy: .public)")
             quitHandBackFailed = true
-            guard !isSystemShutdown else {
+            // 等待期间才收到关机通知的也算关机，不弹窗
+            guard !(isSystemShutdown || isSystemPoweringOff) else {
                 completion(true)
                 return
             }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = FanitoLocalization.string("The fans couldn't be handed back to macOS")
-            alert.informativeText = FanitoLocalization.format(
-                "%@ After Fanito quits, the fan control service tries once more.", failure
-            )
-            alert.addButton(withTitle: FanitoLocalization.string("Quit Anyway"))
-            alert.addButton(withTitle: FanitoLocalization.string("Cancel"))
-            NSApp.activate()
-            if alert.runModal() == .alertFirstButtonReturn {
+            if confirmQuitAfterHandBackFailure(failure) {
                 completion(true)
                 return
             }
@@ -257,6 +257,20 @@ final class FanController: ObservableObject {
             reconcile()
             completion(false)
         }
+    }
+
+    /// 交还失败时问用户是否仍然退出，返回 true 表示「仍然退出」。测试里换成不弹窗的假实现。
+    var confirmQuitAfterHandBackFailure: (String) -> Bool = { failure in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = FanitoLocalization.string("The fans couldn't be handed back to macOS")
+        alert.informativeText = FanitoLocalization.format(
+            "%@ After Fanito quits, the fan control service tries once more.", failure
+        )
+        alert.addButton(withTitle: FanitoLocalization.string("Quit Anyway"))
+        alert.addButton(withTitle: FanitoLocalization.string("Cancel"))
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// App 终止时的兜底（没经过 `handBackBeforeQuit` 的退出）：同步交还，最多等 `quitFallbackTimeout` 秒；
@@ -285,6 +299,18 @@ final class FanController: ObservableObject {
     static let quitHandBackTimeout: TimeInterval = FanControlTiming.handBackWorstCase * 2 + 3
     /// 终止通知里的兜底交还只能阻塞主线程，等得短一些。
     static let quitFallbackTimeout: TimeInterval = 4
+    /// 关机、重启、注销时等交还确认的上限：控制服务收到终止信号时自己会交还，
+    /// 这里等久了反而会让系统提示 Fanito 阻止关机。
+    static let shutdownHandBackTimeout: TimeInterval = 4
+
+    /// 系统已经发出关机 / 重启 / 注销通知。
+    private var isSystemPoweringOff = false
+
+    func noteSystemPowerOff() { isSystemPoweringOff = true }
+
+    func handBackTimeout(isSystemShutdown: Bool) -> TimeInterval {
+        isSystemShutdown || isSystemPoweringOff ? Self.shutdownHandBackTimeout : Self.quitHandBackTimeout
+    }
 
     // MARK: - 预设
 
@@ -406,7 +432,35 @@ final class FanController: ObservableObject {
 
     /// 由 App 每次采样后调用：更新风扇和温度（实际状态），重新计算目标转速，再对账。
     func update(with snapshot: SystemSnapshot) {
-        guard !isPausedForSleep, snapshot.sampledAt >= wakeUptime else { return }
+        guard snapshot.sampledAt >= wakeUptime else { return }
+        if isPausedForSleep {
+            // DarkWake 里只收读数不对账：用户这时再操作，才有风扇和温度可用
+            if isInDarkWake { storeReadings(from: snapshot) }
+            return
+        }
+        storeReadings(from: snapshot)
+        helper.setExpectedFanCount(knownFanCount)
+        pollServiceStatus()
+        if needsInitialApply { restoreLastModeAtLaunch() }
+        // 服务没就绪时预设还没生效，不跑曲线评估，也就不会因为暂时缺温度把等着的选择放弃掉
+        if case .preset(let id) = mode, !needsInitialApply, serviceState == .ready {
+            let sensor = curve(for: id).sensor
+            let sampled = sensor == .ssd ? snapshot.didSampleSSD : snapshot.didSampleChip
+            if controlEngaged, sampled, temperatureReading.flatMap({ sensor.temperature(in: $0) }) != nil {
+                renewTemperatureTimeout()
+            }
+            if checkTemperatureTimeout() { return }
+            stepCurve(for: id)
+        } else {
+            // 曲线没在评估（等服务、睡眠中、启动恢复前）：目标跟着当前温度走，不留旧值当下次下发的基准
+            if case .preset = mode { appliedPercent = nil }
+            recomputeTargets()
+        }
+        reconcile(targetsUpdated: true)
+    }
+
+    /// 记下这次采样的风扇和温度（实际状态）。
+    private func storeReadings(from snapshot: SystemSnapshot) {
         fans = snapshot.power.fans
         // 以 SMC 报告的风扇数为准：某只风扇转速没读到时采样会少一只，不能拿残缺的列表下发
         knownFanCount = max(knownFanCount, snapshot.power.reportedFanCount, fans.count)
@@ -420,24 +474,6 @@ final class FanController: ObservableObject {
         }
         if !snapshot.didSampleSSD { reading.ssdCelsius = temperatureReading?.ssdCelsius }
         temperatureReading = reading
-        helper.setExpectedFanCount(knownFanCount)
-        pollServiceStatus()
-        if needsInitialApply { restoreLastModeAtLaunch() }
-        // 服务没就绪时预设还没生效，不跑曲线评估，也就不会因为暂时缺温度把等着的选择放弃掉
-        if case .preset(let id) = mode, !needsInitialApply, serviceState == .ready {
-            let sensor = curve(for: id).sensor
-            let sampled = sensor == .ssd ? snapshot.didSampleSSD : snapshot.didSampleChip
-            if controlEngaged, sampled, sensor.temperature(in: reading) != nil {
-                renewTemperatureTimeout()
-            }
-            if checkTemperatureTimeout() { return }
-            stepCurve(for: id)
-        } else {
-            // 曲线没在评估（等服务、睡眠中、启动恢复前）：目标跟着当前温度走，不留旧值当下次下发的基准
-            if case .preset = mode { appliedPercent = nil }
-            recomputeTargets()
-        }
-        reconcile(targetsUpdated: true)
     }
 
     // MARK: - 换算
@@ -466,6 +502,8 @@ final class FanController: ObservableObject {
     private var powerObserver: SystemPowerObserver?
     private var observers: [NSObjectProtocol] = []
     private var isPausedForSleep = false
+    /// 暂停期间系统已 DarkWake（比如无显示器的 Mac 被远程唤醒）：这时用户亲自操作才解除暂停。
+    private var isInDarkWake = false
     var onWake: (() -> Void)?
     private var wakeUptime: TimeInterval = 0
     /// 手动倒计时暂停时剩下的秒数（睡眠中，或风扇被交还而手动期望还在）；手动重新确认生效时接着走。
@@ -532,6 +570,10 @@ final class FanController: ObservableObject {
     private var lockoutReason: String?
     private var lockoutStartedUptime: TimeInterval = 0
     private var lockoutAttempts = 0
+    /// 这一轮重试里，是否有后台尝试真的被 SMC 拒绝；没有就不能建议用户重启。
+    private var lockoutAttemptRefused = false
+    /// 最近一次后台尝试被跳过的原因（睡眠中、服务没就绪、没温度）。
+    private var lockoutSkipReason: String?
     private var lockoutNextDelay: TimeInterval = 0
     private var inLockoutAttempt = false
 
@@ -626,8 +668,21 @@ final class FanController: ObservableObject {
         return FanPreset(id: id, title: title, curve: curve(for: id), isRunning: activeMode == .preset(id))
     }
 
+    /// 临时位置跑不了服务（服务卡片已说明）：放弃跑不起来的模式，回到自动，不覆盖保存的上次模式，也不弹错误卡片。
+    /// 已经接管过风扇时不动，交给正常的交还流程。
+    private func abandonModeAtTemporaryLocation() {
+        guard !controlEngaged else { return }
+        needsInitialApply = false
+        guard mode != .automatic else { return }
+        mode = .automatic
+        handBackTask?.cancel()
+        handBackDeadline = nil
+        recomputeTargets()
+    }
+
     /// 用户选了一个模式：记成新的期望，交给对账去执行。
     private func setMode(_ newMode: Mode) {
+        resumeForUserActionInDarkWake()
         cancelLockoutRetry()
         clearError()
         needsInitialApply = false
@@ -638,6 +693,10 @@ final class FanController: ObservableObject {
                     showError(problem, kind: .service)
                     return
                 }
+            } else if serviceState == .needsApplicationsFolder {
+                // 服务已注册但在临时位置用不了（构建号不一致）：说明原因，不记成期望
+                showError(FanitoLocalization.string("Drag Fanito to the Applications folder, then open it again."), kind: .service)
+                return
             } else if case .preset(let id) = newMode, currentTemperature(for: id) == nil {
                 // 接管前确认曲线有温度可用，不满足就不切换，也就不用回滚
                 showError(FanitoLocalization.string("No temperature reading is available for this curve."), kind: .write)
@@ -660,9 +719,21 @@ final class FanController: ObservableObject {
     /// 手动转速、同步开关、曲线被用户改了：马上按新目标写一次，失败就交还。
     /// 换一代请求：还在途的旧目标写入失败时不算在新目标头上。
     private func userChangedTargets() {
+        resumeForUserActionInDarkWake()
         requestGeneration += 1
         beginRequest(.hard)
         reconcile()
+    }
+
+    /// DarkWake 时用户亲自操作（选模式、调转速）：解除睡眠暂停，让这次操作正常下发。
+    /// 采样、计时器这类自动流程不走这里，仍然保持暂停。
+    private func resumeForUserActionInDarkWake() {
+        guard isPausedForSleep, isInDarkWake else { return }
+        Self.log.notice("User action during dark wake: resuming control")
+        isPausedForSleep = false
+        isInDarkWake = false
+        wakeUptime = uptime
+        onWake?()
     }
 
     /// 开始一个新请求：按它的失败处理方式重新计数，立即可以发。
@@ -738,6 +809,30 @@ final class FanController: ObservableObject {
     // MARK: - 后端：对账、下发、交还、睡眠唤醒
 
     private static let log = Logger(subsystem: FanitoService.appBundleID, category: "fan-control")
+
+    /// 控制服务的结构化失败写进日志：英文操作名 + 错误码字段，诊断时不用靠本地化文案判断。
+    private static func logControlFailure(_ operation: String, _ error: Error) {
+        guard let clientError = error as? HelperClientError else {
+            let nsError = error as NSError
+            log.error("Fan control failed: operation=\(operation, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code)")
+            return
+        }
+        if let failure = clientError.failure {
+            log.error("""
+                Fan control failed: operation=\(operation, privacy: .public) code=\(failure.code.rawValue, privacy: .public) \
+                smcKey=\(failure.smcKey ?? "-", privacy: .public) resultCode=\(failure.resultCode.map { String($0) } ?? "-", privacy: .public) \
+                fanIndex=\(failure.fanIndex.map { String($0) } ?? "-", privacy: .public) durationMS=\(failure.durationMS.map { String($0) } ?? "-", privacy: .public) \
+                message=\(failure.message, privacy: .public)
+                """)
+        } else {
+            let underlying = clientError.underlying
+            log.error("""
+                Fan control failed: operation=\(operation, privacy: .public) connectionFailure=\(clientError.isConnectionFailure) \
+                timeout=\(clientError.isTimeout) domain=\(underlying?.domain ?? "-", privacy: .public) \
+                code=\(underlying.map { String($0.code) } ?? "-", privacy: .public) message=\(clientError.message, privacy: .public)
+                """)
+        }
+    }
 
     /// 写入失败时怎么处理：连续失败到上限就放弃接管、交还 macOS。
     private enum WritePolicy {
@@ -821,6 +916,9 @@ final class FanController: ObservableObject {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handBackForQuit() }
+        })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noteSystemPowerOff() }
         })
         // 从系统设置批准服务后回到 Fanito，立刻刷新状态
         observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1029,6 +1127,7 @@ final class FanController: ObservableObject {
                 try await client.setFanTargets(targets)
                 self?.writeSucceeded(rounded, percent: sentPercent, token: token)
             } catch {
+                Self.logControlFailure("setFanTargets", error)
                 let clientError = error as? HelperClientError
                 self?.writeFailed(
                     message: clientError?.userMessage ?? error.localizedDescription,
@@ -1121,6 +1220,7 @@ final class FanController: ObservableObject {
     /// 被 SMC 拒绝（解锁一直不成功等）时，在后台按退避间隔自动重试原来的模式。
     private func giveUp(message: String, lockout: Bool) {
         let resumable = mode
+        Self.log.error("Giving up fan control: mode=\(Self.persistedToken(for: resumable), privacy: .public) lockout=\(lockout) failures=\(self.failures) driftRepairs=\(self.driftRepairs)")
         // 后台重试里的失败由重试自己接着排下一次，不能取消它
         if !inLockoutAttempt { cancelLockoutRetry(keepAttempt: true) }
         mode = .automatic
@@ -1133,12 +1233,18 @@ final class FanController: ObservableObject {
         recomputeTargets()
         beginRequest(.hard)
         restoreFailures = 0
-        if inLockoutAttempt {
-            // 后台重试中失败，不弹错误，排下一次
+        if inLockoutAttempt, lockout {
+            // 后台尝试被 SMC 拒绝，不弹错误，排下一次
+            lockoutAttemptRefused = true
             inLockoutAttempt = false
             pendingHandBackReason = nil
             scheduleNextLockoutAttempt()
         } else {
+            // 后台尝试遇到不是锁定的失败（没回应、别的写入错误）：重试没有意义，停下并给出该错误
+            if inLockoutAttempt {
+                inLockoutAttempt = false
+                cancelLockoutRetry()
+            }
             showError(message, kind: .write)
             pendingHandBackReason = message
             if lockout, resumable != .automatic { startLockoutRetry(resuming: resumable) }
@@ -1158,6 +1264,7 @@ final class FanController: ObservableObject {
                 try await client.restoreAutomatic()
                 self?.restoreSucceeded()
             } catch {
+                Self.logControlFailure("restoreAutomatic", error)
                 self?.restoreFailed((error as? HelperClientError)?.userMessage ?? error.localizedDescription, token: token)
             }
         }
@@ -1232,6 +1339,7 @@ final class FanController: ObservableObject {
                     try await client.restoreAutomatic()
                     gate.once { continuation.resume(returning: nil) }
                 } catch {
+                    Self.logControlFailure("restoreAutomaticAtQuit", error)
                     let reason = (error as? HelperClientError)?.userMessage ?? error.localizedDescription
                     gate.once { continuation.resume(returning: reason) }
                 }
@@ -1368,10 +1476,14 @@ final class FanController: ObservableObject {
 
     private func finishVerifying(build: String?, failure: Error?) {
         isVerifyingService = false
+        lastHelperBuildResult = Self.describeBuildQuery(build: build, failure: failure)
+        lastHelperBuildQueryAt = Date()
+        Self.log.notice("Helper build query: \(self.lastHelperBuildResult ?? "-", privacy: .public) expected=\(FanServiceManager.currentBuild, privacy: .public)")
         // 覆盖更新后旧服务可能在回复版本前拒绝连接。只对这种中断和正常回复检查迁移。
         let underlying = (failure as? HelperClientError)?.underlying
         let interrupted = underlying?.domain == NSCocoaErrorDomain && underlying?.code == NSXPCConnectionInterrupted
-        if !serviceMigrationAttempted, failure == nil || interrupted,
+        let isTemporaryLocation = serviceManager.runsFromTemporaryLocation
+        if !serviceMigrationAttempted, !isTemporaryLocation, failure == nil || interrupted,
            serviceManager.needsReRegistration(runningBuild: build) {
             serviceMigrationAttempted = true
             serviceState = .checking
@@ -1397,10 +1509,20 @@ final class FanController: ObservableObject {
             return
         }
         if let failure {
-            serviceState = .unavailable(failure.localizedDescription)
+            // 临时位置不能重装，换成「先拖进应用程序」的提示
+            serviceState = isTemporaryLocation ? .needsApplicationsFolder : .unavailable(failure.localizedDescription)
+            if isTemporaryLocation { abandonModeAtTemporaryLocation() }
             return
         }
-        serviceManager.markCurrentBundleRegistered()
+        // 临时位置不能重装服务：已启用的服务构建号和本 App 不一致时不能当作可用。
+        // 只比构建号：已存路径必然是「应用程序」里那份，路径不同不代表服务用不了
+        if isTemporaryLocation, let build, build != "unknown", build != FanServiceManager.currentBuild {
+            serviceState = .needsApplicationsFolder
+            // 版本查询可能比首帧采样晚回来，启动恢复已经结束，这里也要放弃
+            abandonModeAtTemporaryLocation()
+            return
+        }
+        if !isTemporaryLocation { serviceManager.markCurrentBundleRegistered() }
         let becameReady = serviceState != .ready
         serviceState = .ready
         // 服务刚变得可用：等着它的期望（之前选的模式、启动恢复）现在执行
@@ -1409,6 +1531,23 @@ final class FanController: ObservableObject {
         // 之前交还用完了重试次数：服务从不可用变成可用后重新开始。已可用时的复查只说明服务能回话，不重开
         if becameReady { restoreFailures = 0 }
         reconcile()
+    }
+
+    /// 最近一次查询运行中服务构建号的结果（构建号 / 无回应 / 失败码），只供诊断报告读取。
+    private(set) var lastHelperBuildResult: String?
+    private(set) var lastHelperBuildQueryAt: Date?
+
+    static func describeBuildQuery(build: String?, failure: Error?) -> String {
+        if let build { return "running build \(build)" }
+        guard let failure else { return "no result" }
+        guard let clientError = failure as? HelperClientError else {
+            let nsError = failure as NSError
+            return "failed (\(nsError.domain) \(nsError.code))"
+        }
+        if clientError.isTimeout { return "no response (timeout)" }
+        if let code = clientError.failure?.code.rawValue { return "failed (\(code))" }
+        if let underlying = clientError.underlying { return "failed (\(underlying.domain) \(underlying.code))" }
+        return "failed (\(clientError.message))"
     }
 
     /// 不可用时的原因（不可用返回文案，可用返回 nil）。读系统里的最新注册状态。
@@ -1420,6 +1559,10 @@ final class FanController: ObservableObject {
             serviceState = .requiresApproval
             return FanitoLocalization.string("The fan control service is waiting for your approval in System Settings > Login Items.")
         case .notRegistered:
+            if serviceManager.runsFromTemporaryLocation {
+                serviceState = .needsApplicationsFolder
+                return FanitoLocalization.string("Drag Fanito to the Applications folder, then open it again.")
+            }
             serviceState = .notInstalled
             return FanitoLocalization.string("The fan control service isn't installed. Install it in Settings to control the fans.")
         case .unavailable:
@@ -1446,6 +1589,10 @@ final class FanController: ObservableObject {
                 problem + " " + FanitoLocalization.string("Your choice will start automatically once the service is ready."),
                 kind: .service
             )
+            return
+        }
+        if serviceState == .needsApplicationsFolder {
+            abandonModeAtTemporaryLocation()
             return
         }
         // 其余依赖没就绪就继续等（风扇和温度读数到达、服务连上），不碰保存的模式
@@ -1490,8 +1637,10 @@ final class FanController: ObservableObject {
     func handlePowerEvent(_ event: SystemPowerEvent) {
         switch event {
         case .willSleep:
+            Self.log.notice("System will sleep: mode=\(Self.persistedToken(for: self.mode), privacy: .public) controlling=\(self.isControlling)")
             // 服务自己会在睡眠前交还风扇并拒绝睡眠中的写入；这边暂停对账和手动倒计时
             isPausedForSleep = true
+            isInDarkWake = false
             sleepEpoch += 1
             reconcileTask?.cancel()
             lastSentTargets = nil
@@ -1504,12 +1653,18 @@ final class FanController: ObservableObject {
             handBackTask = nil
             handBackDeadline = nil
         case .didWake(.dark):
-            // 合盖后台唤醒（Power Nap 等）继续暂停，免得曲线在回去睡之前又抢走 SMC
-            break
+            Self.log.notice("System wake (dark wake): staying paused")
+            // 合盖后台唤醒（Power Nap 等）继续暂停，免得曲线在回去睡之前又抢走 SMC；
+            // 用户亲自操作时才解除（见 resumeForUserActionInDarkWake）
+            isInDarkWake = isPausedForSleep
         case .didWake(.full):
+            Self.log.notice("System wake (full): paused=\(self.isPausedForSleep) mode=\(Self.persistedToken(for: self.mode), privacy: .public)")
             guard isPausedForSleep else { return }
             isPausedForSleep = false
+            isInDarkWake = false
             wakeUptime = uptime
+            // DarkWake 收的温度已过期，要等完全唤醒后的新读数
+            temperatureReading = nil
             onWake?()
             // 手动倒计时等醒来后的写入确认生效再接着走（见 writeSucceeded），睡眠和重新接管的时间不算
             restartLockoutRetryBackoff()
@@ -1529,6 +1684,8 @@ final class FanController: ObservableObject {
         lockoutReason = lastError
         lockoutStartedUptime = uptime
         lockoutAttempts = 0
+        lockoutAttemptRefused = false
+        lockoutSkipReason = nil
         scheduleNextLockoutAttempt()
     }
 
@@ -1539,7 +1696,14 @@ final class FanController: ObservableObject {
         guard uptime - lockoutStartedUptime + delay <= Self.lockoutRetryWindow else {
             lockoutResumable = nil
             lockoutReason = nil
-            showError(FanitoLocalization.string("The SMC still refuses fan writes. Restarting your Mac clears it."), kind: .lockout)
+            // 只有后台尝试真被 SMC 拒绝过才建议重启；否则说真实原因
+            let message = lockoutAttemptRefused
+                ? FanitoLocalization.string("The SMC still refuses fan writes. Restarting your Mac clears it.")
+                : FanitoLocalization.format(
+                    "Fanito couldn't retry automatically: %@",
+                    lockoutSkipReason ?? FanitoLocalization.string("The fan control service did not reply in time.")
+                )
+            showError(message, kind: .lockout)
             return
         }
         lockoutNextDelay = delay
@@ -1558,6 +1722,13 @@ final class FanController: ObservableObject {
         var ready = mode == .automatic && !isPausedForSleep && !operationInFlight && serviceProblem() == nil
         if case .preset(let id) = resumable, preset(for: id) == nil || currentTemperature(for: id) == nil { ready = false }
         guard ready else {
+            if isPausedForSleep {
+                lockoutSkipReason = FanitoLocalization.string("The Mac was asleep.")
+            } else if let problem = serviceProblem() {
+                lockoutSkipReason = problem
+            } else if case .preset(let id) = resumable, currentTemperature(for: id) == nil {
+                lockoutSkipReason = FanitoLocalization.string("No temperature reading is available for this curve.")
+            }
             scheduleNextLockoutAttempt()
             return
         }

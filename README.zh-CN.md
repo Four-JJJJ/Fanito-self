@@ -63,7 +63,7 @@
 
 Fanito 无需账号，不收集使用统计。设置保存在 macOS 偏好设置里。为方便重启后接着看图表，Fanito 约每分钟保存一次最近一小时的温度和风扇转速记录，退出时有变化会再保存。文件位于 `~/Library/Application Support/com.seaony.Fanito/thermal-history.json`。应用通过 [Sparkle](https://sparkle-project.org/) 从 GitHub Releases 检查和下载更新。
 
-在「设置 → 关于」里选择「导出诊断信息」，可以把文本文件存到指定位置。分享前请先检查内容，里面有电脑名称、应用和系统版本、处理器架构、CPU 与内存使用率、已挂载卷数和导出时间。
+在「设置 → 关于」里选择「导出日志」，可以把文本文件存到指定位置。分享前请先检查内容。报告里的家目录和路径中的用户名会换成 `~` 和 `<user>`，不包含电脑名称。内容有：应用、系统和芯片信息，应用的安装位置和代码签名是否有效，温度传感器和风扇读数，这颗芯片能提供哪些温度来源，风扇控制服务状态，Fanito 的偏好设置，最近的 Fanito 崩溃报告摘要，最近 24 小时 Fanito 自己的日志和导出时间。如果应用打不开，可以在终端运行 `/Applications/Fanito.app/Contents/MacOS/Fanito --export-diagnostics ~/Desktop/fanito-diagnostics.txt`，导出不依赖应用窗口的那部分内容，外加控制服务的注册状态和 `launchctl` 里的运行状态。Fanito 运行时再次打开它（比如在访达或启动台里），会弹出设置窗口，菜单栏图标被挤掉时也能用。
 
 ## 构建与测试
 

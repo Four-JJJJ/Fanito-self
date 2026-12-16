@@ -547,6 +547,22 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(helper.writes.last?[0], Float(Self.maximumRPM))
     }
 
+    /// DarkWake 期间收的温度，完全唤醒后不能拿来重新接管风扇，要等完全唤醒后的新读数。
+    func testFullWakeDiscardsDarkWakeTemperature() async throws {
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        let writes = helper.writes.count
+        controller.handlePowerEvent(.willSleep)
+        controller.handlePowerEvent(.didWake(.dark))
+        controller.update(with: snapshot(fans: [fan(0), fan(1)], celsius: 35))
+        controller.handlePowerEvent(.didWake(.full))
+        try await Task.sleep(for: .milliseconds(2200))
+        XCTAssertEqual(helper.writes.count, writes)
+        controller.update(with: snapshot(fans: [fan(0), fan(1)], celsius: 85))
+        try await waitUntil { helper.writes.count > writes }
+        XCTAssertEqual(helper.writes.last?[0], Float(Self.maximumRPM))
+    }
+
     func testMissingTemperatureUsesElapsedTimeAtFiveSecondIntervals() async throws {
         var now = ProcessInfo.processInfo.systemUptime
         let controller = FanController(helper: helper, serviceManager: service, defaults: defaults, clock: { now })
@@ -907,6 +923,326 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(shouldQuit, true)
         XCTAssertEqual(helper.restores, 1)
         XCTAssertFalse(controller.isControlling)
+    }
+
+    // MARK: - 临时位置（DMG、App Translocation）
+
+    /// 在临时位置运行时不注册服务、不记已注册路径，面板改为提示先拖进「应用程序」。
+    func testTemporaryLocationNeverRegistersOrRemembersPath() async throws {
+        service.status = .notRegistered
+        service.runsFromTemporaryLocation = true
+        let controller = makeController()
+        controller.installService()
+        await settle()
+        XCTAssertEqual(service.registerCalls, 0)
+        XCTAssertEqual(service.markedRegistered, 0)
+        XCTAssertEqual(controller.serviceState, .needsApplicationsFolder)
+        XCTAssertNil(controller.lastError)
+    }
+
+    /// 服务构建号一致、本次又在临时位置：照旧可用，但不重新注册，也不改已存路径。
+    func testTemporaryLocationWithMatchingServiceBuildStaysReady() async throws {
+        service.runsFromTemporaryLocation = true
+        let controller = makeController()
+        try await waitUntil { controller.serviceState == .ready }
+        XCTAssertEqual(service.reRegistrations, 0)
+        XCTAssertEqual(service.registerCalls, 0)
+        XCTAssertEqual(service.markedRegistered, 0)
+    }
+
+    /// 临时位置启动、上次模式不是自动：马上放弃恢复，回到自动，不覆盖保存的上次模式，也不弹错误卡片。
+    func testTemporaryLocationAbandonsLaunchRestoreImmediately() async throws {
+        defaults.set("preset:builtin:strong", forKey: FanPreferenceKey.lastMode)
+        service.status = .notRegistered
+        service.runsFromTemporaryLocation = true
+        let controller = makeController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        XCTAssertEqual(controller.serviceState, .needsApplicationsFolder)
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(defaults.string(forKey: FanPreferenceKey.lastMode), "preset:builtin:strong")
+        // 之后再来采样也不会重新卡在旧预设上
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertNil(controller.lastError)
+        XCTAssertTrue(helper.writes.isEmpty)
+    }
+
+    /// 临时位置里服务已启用、而且是「应用程序」里那份注册的（已存路径不同，真实实现会要求重装），
+    /// 但服务构建号和本 App 一致：照样可用，不能只因为路径不同就拦下。
+    func testTemporaryLocationWithOtherRegisteredPathButMatchingBuildStaysReady() async throws {
+        service.runsFromTemporaryLocation = true
+        service.needsUpdate = true
+        let controller = makeController()
+        try await waitUntil { controller.serviceState == .ready }
+        XCTAssertEqual(service.reRegistrations, 0)
+        XCTAssertEqual(service.markedRegistered, 0)
+    }
+
+    /// 临时位置里服务已启用、但构建号和本 App 不一致：不能当作可用。
+    func testTemporaryLocationWithMismatchedServiceBuildIsNotReady() async throws {
+        service.runsFromTemporaryLocation = true
+        service.needsUpdate = true
+        helper.reportedBuild = "2"
+        let controller = makeController()
+        try await waitUntil { controller.serviceState == .needsApplicationsFolder }
+        await settle()
+        XCTAssertEqual(controller.serviceState, .needsApplicationsFolder)
+        XCTAssertEqual(service.reRegistrations, 0)
+        XCTAssertEqual(service.markedRegistered, 0)
+    }
+
+    /// 临时位置、服务构建号不一致，且有效采样比版本查询的回复先到：启动恢复已经结束，
+    /// 查到不一致后也要放弃那个跑不起来的预设，回到自动，不覆盖保存的上次模式。
+    func testTemporaryLocationAbandonsRestoredPresetWhenBuildCheckFinishesLate() async throws {
+        defaults.set("preset:builtin:strong", forKey: FanPreferenceKey.lastMode)
+        service.runsFromTemporaryLocation = true
+        helper.reportedBuild = "2"
+        let verification = Gate()
+        helper.buildGate = verification
+        let controller = makeController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        await settle()
+        verification.open()
+        try await waitUntil { controller.serviceState == .needsApplicationsFolder }
+        await settle()
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertEqual(defaults.string(forKey: FanPreferenceKey.lastMode), "preset:builtin:strong")
+        XCTAssertTrue(helper.writes.isEmpty)
+    }
+
+    /// 临时位置、服务已注册但构建号不一致时选模式：说明原因，不改模式、不下发。
+    func testTemporaryLocationWithMismatchedBuildRejectsChoice() async throws {
+        service.runsFromTemporaryLocation = true
+        helper.reportedBuild = "2"
+        let controller = makeController()
+        try await waitUntil { controller.serviceState == .needsApplicationsFolder }
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.selectManual()
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertNotNil(controller.lastError)
+        await settle()
+        XCTAssertTrue(helper.writes.isEmpty)
+    }
+
+    /// 临时位置里选模式：不记成等服务就绪的期望，直接说明原因，也不下发。
+    func testTemporaryLocationChoiceShowsReasonAndDoesNotWrite() async throws {
+        service.status = .notRegistered
+        service.runsFromTemporaryLocation = true
+        let controller = makeController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.selectManual()
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertNotNil(controller.lastError)
+        XCTAssertTrue(helper.writes.isEmpty)
+    }
+
+    // MARK: - DarkWake 里用户的操作
+
+    /// 无显示器的 Mac 被远程唤醒停在 DarkWake，用户点预设要生效。
+    func testUserPresetDuringDarkWakeIsApplied() async throws {
+        let controller = try await makeReadyController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.handlePowerEvent(.willSleep)
+        controller.handlePowerEvent(.didWake(.dark))
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.selectPreset(.builtIn(.balanced))
+        try await waitUntil { controller.activeMode == .preset(.builtIn(.balanced)) }
+        XCTAssertEqual(helper.writes.count, 1)
+        XCTAssertNil(controller.lastError)
+    }
+
+    /// 只有 DarkWake、没人操作：不能下发，采样也不能把暂停解开。
+    func testDarkWakeAloneNeverWrites() async throws {
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        let writes = helper.writes.count
+        controller.handlePowerEvent(.willSleep)
+        controller.handlePowerEvent(.didWake(.dark))
+        for _ in 0..<3 {
+            controller.update(with: snapshot(fans: [fan(0), fan(1)], celsius: 95))
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        XCTAssertEqual(helper.writes.count, writes)
+        XCTAssertEqual(helper.restores, 0)
+    }
+
+    /// DarkWake 里改手动转速要下发，睡眠和 DarkWake 的时间不算进手动时长。
+    func testManualAdjustmentDuringDarkWakeIsAppliedAndKeepsRemainingTime() async throws {
+        let controller = try await makeReadyController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.selectManual()
+        try await waitUntil { controller.activeMode == .manual && controller.handBackDeadline != nil }
+        try await Task.sleep(for: .milliseconds(1200))
+        let remainingBeforeSleep = try XCTUnwrap(controller.handBackDeadline).timeIntervalSinceNow
+        let writes = helper.writes.count
+
+        controller.handlePowerEvent(.willSleep)
+        controller.handlePowerEvent(.didWake(.dark))
+        try await Task.sleep(for: .milliseconds(1200))
+        controller.setManualPercent(80)
+        try await waitUntil { helper.writes.count == writes + 1 && !controller.isApplying }
+        XCTAssertEqual(helper.writes.last?[0], Float(Self.minimumRPM + (Self.maximumRPM - Self.minimumRPM) * 0.8))
+        let remainingAfter = try XCTUnwrap(controller.handBackDeadline).timeIntervalSinceNow
+        XCTAssertEqual(remainingAfter, remainingBeforeSleep, accuracy: 0.5)
+    }
+
+    /// DarkWake 里用户操作后又进入睡眠：再次暂停，下次完全唤醒照常重新下发。
+    func testDarkWakeChoiceThenSleepPausesAgain() async throws {
+        let controller = try await makeReadyController()
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.handlePowerEvent(.willSleep)
+        controller.handlePowerEvent(.didWake(.dark))
+        controller.selectManual()
+        try await waitUntil { controller.activeMode == .manual }
+        controller.handlePowerEvent(.willSleep)
+        let writes = helper.writes.count
+        controller.update(with: snapshot(fans: [fan(0, manual: true), fan(1, manual: true)]))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(helper.writes.count, writes)
+        controller.handlePowerEvent(.didWake(.full))
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        try await waitUntil(timeout: 10) { helper.writes.count == writes + 1 }
+    }
+
+    // MARK: - 锁定重试放弃时的提示
+
+    private static let restartAdvice = FanitoLocalization.string("The SMC still refuses fan writes. Restarting your Mac clears it.")
+
+    /// 后台重试用的时钟：第一次等待挂住，等首次失败的交还做完再放行；之后的等待立刻返回并推进时钟。
+    private final class LockoutClock {
+        var now = 100.0
+        var sleeps = 0
+        let firstDelay = Gate()
+    }
+
+    private func makeLockoutController(_ clock: LockoutClock) async throws -> FanController {
+        let controller = FanController(helper: helper, serviceManager: service, defaults: defaults, clock: { clock.now }, sleep: { delay in
+            clock.sleeps += 1
+            if clock.sleeps == 1 { await clock.firstDelay.wait() } else { clock.now += delay }
+        })
+        try await waitUntil { controller.serviceState == .ready }
+        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+        controller.automaticRestoreDuration = .never
+        return controller
+    }
+
+    /// 睡眠中、服务没就绪、没温度时每次尝试都被跳过：用完窗口后不能叫用户重启。
+    func testLockoutWindowEndsWithoutRestartAdviceWhenEveryAttemptWasSkipped() async throws {
+        let clock = LockoutClock()
+        defer { clock.firstDelay.open() }
+        let controller = try await makeLockoutController(clock)
+        helper.queueWrites(FakeFailure.lockout)
+        controller.selectManual()
+        try await waitUntil { clock.sleeps == 1 && !controller.isApplying }
+        service.status = .requiresApproval
+        clock.firstDelay.open()
+        let reason = FanitoLocalization.string("The fan control service is waiting for your approval in System Settings > Login Items.")
+        try await waitUntil { clock.sleeps > 5 && controller.lastError?.contains(reason) == true }
+        XCTAssertNotEqual(controller.lastError, Self.restartAdvice)
+        XCTAssertEqual(helper.writes.count, 1, "每次尝试都被跳过，不该再写")
+    }
+
+    /// 后台尝试被 SMC 真的拒绝过：窗口用完才建议重启。
+    func testLockoutWindowEndsWithRestartAdviceAfterAttemptsWereRefused() async throws {
+        let clock = LockoutClock()
+        defer { clock.firstDelay.open() }
+        let controller = try await makeLockoutController(clock)
+        for _ in 0..<40 { helper.queueWrites(FakeFailure.lockout) }
+        controller.selectManual()
+        try await waitUntil { clock.sleeps == 1 && !controller.isApplying }
+        clock.firstDelay.open()
+        try await waitUntil(timeout: 10) { controller.lastError?.contains(Self.restartAdvice) == true }
+        XCTAssertGreaterThan(helper.writes.count, 2)
+    }
+
+    /// 后台尝试遇到不是锁定的失败（写入没回应、别的 SMC 错误）：停止重试，直接给出该错误。
+    func testNonLockoutFailureInBackgroundAttemptStopsRetrying() async throws {
+        for failure in [FakeFailure.smc, FakeFailure.timeout] {
+            helper = FakeHelper()
+            let clock = LockoutClock()
+            let controller = try await makeLockoutController(clock)
+            helper.queueWrites(FakeFailure.lockout, failure)
+            controller.selectManual()
+            try await waitUntil { clock.sleeps == 1 && !controller.isApplying }
+            clock.firstDelay.open()
+            try await waitUntil { helper.writes.count >= 2 && !controller.isApplying }
+            await settle()
+            XCTAssertEqual(helper.writes.count, 2, "不是锁定的失败不该再排下一次")
+            XCTAssertEqual(clock.sleeps, 1)
+            XCTAssertNotNil(controller.lastError)
+            let expected = try XCTUnwrap((failure as? HelperClientError)?.userMessage)
+            XCTAssertTrue(controller.lastError?.contains(expected) == true, "应直接给出该错误")
+            XCTAssertNotEqual(controller.lastError, Self.restartAdvice)
+            XCTAssertFalse(controller.lastError?.contains(FanitoLocalization.format("Fanito will retry automatically in about %d seconds.", 30)) == true)
+        }
+    }
+
+    // MARK: - 关机时退出
+
+    /// 关机通知之后交还失败：不弹「没能交还」提示，直接放行退出。
+    func testPowerOffNoticeSuppressesFailureAlertAfterFailedHandBack() async throws {
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        var alerts = 0
+        controller.confirmQuitAfterHandBackFailure = { _ in alerts += 1; return false }
+        controller.noteSystemPowerOff()
+        helper.queueRestores(FakeFailure.handBackRefused)
+        var shouldQuit: Bool?
+        controller.handBackBeforeQuit(isSystemShutdown: false) { shouldQuit = $0 }
+        try await waitUntil { shouldQuit != nil }
+        XCTAssertEqual(shouldQuit, true)
+        XCTAssertEqual(alerts, 0)
+    }
+
+    /// 普通退出交还失败仍要问用户；选「取消」就不退出。
+    func testPlainQuitStillAsksWhenHandBackFails() async throws {
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        var alerts = 0
+        controller.confirmQuitAfterHandBackFailure = { _ in alerts += 1; return false }
+        helper.queueRestores(FakeFailure.handBackRefused)
+        var shouldQuit: Bool?
+        controller.handBackBeforeQuit(isSystemShutdown: false) { shouldQuit = $0 }
+        try await waitUntil { shouldQuit != nil }
+        XCTAssertEqual(shouldQuit, false)
+        XCTAssertEqual(alerts, 1)
+    }
+
+    /// 关机时服务迟迟不回：4 秒左右就放行退出，不弹窗。
+    func testShutdownGivesUpWaitingForHandBackAfterShortTimeout() async throws {
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        var alerts = 0
+        controller.confirmQuitAfterHandBackFailure = { _ in alerts += 1; return false }
+        let gate = Gate()
+        helper.restoreGate = gate
+        var shouldQuit: Bool?
+        let start = Date()
+        controller.handBackBeforeQuit(isSystemShutdown: true) { shouldQuit = $0 }
+        try await waitUntil(timeout: FanController.shutdownHandBackTimeout + 3) { shouldQuit != nil }
+        XCTAssertEqual(shouldQuit, true)
+        XCTAssertEqual(Date().timeIntervalSince(start), FanController.shutdownHandBackTimeout, accuracy: 1.5)
+        XCTAssertEqual(alerts, 0)
+        gate.open()
+    }
+
+    /// 平时退出：同样的迟迟不回，过了关机的超时仍在等，不会提前放行或弹窗。
+    func testPlainQuitWaitsLongerThanShutdownTimeout() async throws {
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        var alerts = 0
+        controller.confirmQuitAfterHandBackFailure = { _ in alerts += 1; return false }
+        let gate = Gate()
+        helper.restoreGate = gate
+        var shouldQuit: Bool?
+        controller.handBackBeforeQuit(isSystemShutdown: false) { shouldQuit = $0 }
+        try await Task.sleep(for: .seconds(FanController.shutdownHandBackTimeout + 1))
+        XCTAssertNil(shouldQuit)
+        XCTAssertEqual(alerts, 0)
+        gate.open()
+        try await waitUntil { shouldQuit != nil }
+        XCTAssertEqual(shouldQuit, true)
     }
 
     // MARK: - 工具

@@ -52,6 +52,13 @@ extension FanHardwareError {
         return false
     }
 
+    /// SMC 明确拒绝了这次操作（桥接层把 SMC 自己的结果码放在 0x10000 段），
+    /// 而不是超时、连接断开这类没答上的情况。
+    var isSMCRejection: Bool {
+        if case .operation(_, let code) = self { return UInt32(bitPattern: code) & 0xFFFF_0000 == 0x10000 }
+        return false
+    }
+
     /// 发给 App 的结构化形式：只含固定错误码、SMC 键名和数字。
     func controlFailure(durationMS: Int? = nil) -> HelperControlFailure {
         let message = errorDescription ?? ""
@@ -157,6 +164,14 @@ final class UnlockAbort: @unchecked Sendable {
     }
 }
 
+/// 驱动用的时钟：解锁和交还都要等 SMC 异步生效，测试里换成虚拟时间就不用真等。
+struct DriverClock {
+    var now: () -> Date
+    var sleep: (TimeInterval) -> Void
+
+    static let system = DriverClock(now: { Date() }, sleep: { Thread.sleep(forTimeInterval: $0) })
+}
+
 /// 一个风扇写入前需要的硬件参数。
 struct HardwareFanLimits {
     let index: Int
@@ -181,6 +196,8 @@ final class FanHardwareDriver {
     /// 等待 `Ftst` 解锁风扇模式键、等交还读回的时间。
     struct UnlockTiming {
         var settle: TimeInterval
+        /// `Ftst` 写入被拒时，直写模式键后要看它稳定保持手动多久；实测会在约 2 秒后被收回。
+        var manualHold: TimeInterval = FanControlTiming.directManualModeHold
         var deadline: TimeInterval
         var pollInterval: TimeInterval
         var releaseDeadline: TimeInterval
@@ -197,10 +214,14 @@ final class FanHardwareDriver {
     private static let perFanFormats = ["F%dmd", "F%dMd"]
     private let store: SMCKeyStore
     private let unlockTiming: UnlockTiming
+    private let clock: DriverClock
     /// 驱动打开时探测，常常是唤醒后几秒、SMC 还很慢的时候。只保留找到的键；
     /// 探测失败会在下一次请求时重试，不会一直坏到服务重启。
     private var probedModeControl: ModeControl?
     private var probedForceTest = false
+    /// 本进程内已确认：`Ftst` 写入被 SMC 拒绝，但直写模式键能保持手动。之后不再写 `Ftst`，也不再等稳定期。
+    private var forceTestRejection: FanHardwareError?
+    private static let rejectionLogged = OSAllocatedUnfairLock(initialState: false)
 
     private let abort: UnlockAbort
     /// 驱动内部的写入回滚也可能完成交还，所有退出路径共用这一份状态。
@@ -210,9 +231,11 @@ final class FanHardwareDriver {
         try self.init(store: AppleSMCKeyStore(), abort: abort)
     }
 
-    init(store: SMCKeyStore, unlockTiming: UnlockTiming = .hardware, abort: UnlockAbort = UnlockAbort()) {
+    init(store: SMCKeyStore, unlockTiming: UnlockTiming = .hardware, clock: DriverClock = .system,
+         abort: UnlockAbort = UnlockAbort()) {
         self.store = store
         self.unlockTiming = unlockTiming
+        self.clock = clock
         self.abort = abort
         probedModeControl = try? FanHardwareDriver.detectModeControl(in: store)
         _ = probeForceTest()
@@ -318,7 +341,7 @@ final class FanHardwareDriver {
         var stillManual = waitForRelease(of: Array(0..<count), modes: modes)
         // 写 0 被拒或被悄悄忽略的风扇：Ftst 已经清掉，再写一次 0 再等一轮
         if !stillManual.isEmpty {
-            Thread.sleep(forTimeInterval: unlockTiming.settle)
+            clock.sleep(unlockTiming.settle)
             for index in stillManual { _ = clearPerFanModes(of: index, in: modes) }
             stillManual = waitForRelease(of: stillManual, modes: modes)
         }
@@ -349,22 +372,22 @@ final class FanHardwareDriver {
 
     /// 轮询读回 Ftst，到期限前变成 0 返回 true。
     private func waitForForceTestCleared() -> Bool {
-        let deadline = Date().addingTimeInterval(unlockTiming.releaseDeadline)
+        let deadline = clock.now().addingTimeInterval(unlockTiming.releaseDeadline)
         while true {
             if readByte("Ftst") == 0 { return true }
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: unlockTiming.pollInterval)
+            if clock.now() >= deadline { return false }
+            clock.sleep(unlockTiming.pollInterval)
         }
     }
 
     /// 轮询读回，返回到期限仍没退出手动的风扇。
     private func waitForRelease(of fans: [Int], modes: [ModeControl]) -> [Int] {
         var pending = fans
-        let deadline = Date().addingTimeInterval(unlockTiming.releaseDeadline)
+        let deadline = clock.now().addingTimeInterval(unlockTiming.releaseDeadline)
         while true {
             pending = pending.filter { !exitedManual(fan: $0, modes: modes) }
-            if pending.isEmpty || Date() >= deadline { return pending }
-            Thread.sleep(forTimeInterval: unlockTiming.pollInterval)
+            if pending.isEmpty || clock.now() >= deadline { return pending }
+            clock.sleep(unlockTiming.pollInterval)
         }
     }
 
@@ -442,31 +465,74 @@ final class FanHardwareDriver {
             try writeBytes(key, bytes: [1])
             return
         }
+        if let rejection = forceTestRejection {
+            // 模式键读回仍是手动就直接用；被收回或已交还才重新直写并观察稳定期
+            if readByte(key) == 1 { return }
+            guard try holdsManualMode(key: key) else {
+                forceTestRejection = nil
+                throw rejection
+            }
+            return
+        }
         if readByte("Ftst") == 1, (try? writeBytes(key, bytes: [1])) != nil, readByte(key) == 1 {
             return
         }
 
-        let unlockStart = Date()
+        let unlockStart = clock.now()
         // 前一个风扇已经置位过就不再写：重复置位可能让 SMC 的解锁过渡重新开始
         if readByte("Ftst") != 1 {
-            try writeBytes("Ftst", bytes: [1])
-            Thread.sleep(forTimeInterval: unlockTiming.settle)
+            do {
+                try writeBytes("Ftst", bytes: [1])
+            } catch let error as FanHardwareError where error.isSMCRejection {
+                // 这代 SMC 不让写 Ftst：只能直写模式键，并确认它不会像 Ftst=0 时那样被收回
+                let firstTime = Self.rejectionLogged.withLock { logged in
+                    defer { logged = true }
+                    return !logged
+                }
+                if firstTime {
+                    Self.log.notice("Ftst write was rejected by the SMC; trying a direct manual mode write for fan \(index)")
+                }
+                guard try holdsManualMode(key: key) else { throw error }
+                forceTestRejection = error
+                return
+            }
+            clock.sleep(unlockTiming.settle)
         }
 
-        let deadline = Date().addingTimeInterval(unlockTiming.deadline)
-        while Date() < deadline {
+        let deadline = clock.now().addingTimeInterval(unlockTiming.deadline)
+        while clock.now() < deadline {
             // 要睡眠或有交还在排队：马上放弃，让交还先执行
             if abort.isSet { throw FanHardwareError.interrupted }
             // Ftst 的置位也是异步生效的：读回 1 之前写进去的手动会被接受，约 2 秒后又被 macOS 收回
             if readByte("Ftst") == 1, (try? writeBytes(key, bytes: [1])) != nil, readByte(key) == 1 {
-                let elapsed = Date().timeIntervalSince(unlockStart)
+                let elapsed = clock.now().timeIntervalSince(unlockStart)
                 Self.log.notice("Fan \(index) manual mode needed Ftst unlock: \(elapsed, format: .fixed(precision: 2))s")
                 return
             }
-            Thread.sleep(forTimeInterval: unlockTiming.pollInterval)
+            clock.sleep(unlockTiming.pollInterval)
         }
         Self.log.error("Fan \(index) manual mode unlock timed out")
         throw FanHardwareError.unlockTimeout(index)
+    }
+
+    /// 直写模式键为手动，读回确认后再观察一个稳定期，期间一直是手动才算成功。
+    private func holdsManualMode(key: String) throws -> Bool {
+        // 模式键自己的写入错误要原样抛出，不能被当成 Ftst 的问题
+        try writeBytes(key, bytes: [1])
+        // 模式写入是异步生效的：先限时轮询到读回手动，再开始稳定期计时
+        let deadline = clock.now().addingTimeInterval(unlockTiming.deadline)
+        while readByte(key) != 1 {
+            if abort.isSet { throw FanHardwareError.interrupted }
+            guard clock.now() < deadline else { return false }
+            clock.sleep(unlockTiming.pollInterval)
+        }
+        let end = clock.now().addingTimeInterval(unlockTiming.manualHold)
+        while clock.now() < end {
+            if abort.isSet { throw FanHardwareError.interrupted }
+            clock.sleep(unlockTiming.pollInterval)
+            if readByte(key) != 1 { return false }
+        }
+        return true
     }
 
     /// 读一个单字节键；读不到为 nil。

@@ -6,7 +6,6 @@
 "Summary" = "概览";
 "Memory Pressure" = "内存压力";
 "Warning" = "警告";
-"Host" = "主机";
 "Memory" = "内存";
 "Network" = "网络";
 "Storage" = "存储";
@@ -34,7 +33,7 @@
 "Quit Fanito" = "退出 Fanito";
 "Check for Updates…" = "检查更新…";
 "Check for updates" = "检查更新";
-"Export diagnostics…" = "导出诊断信息…";
+"Export logs" = "导出日志";
 "Shortcuts" = "快捷键";
 "Sampling %@" = "采样间隔 %@";
 
@@ -85,7 +84,6 @@
 "Kernel" = "内核";
 "Logical CPUs" = "逻辑 CPU";
 "Boot volume" = "启动卷";
-"Volumes" = "磁盘卷";
 "Cores" = "核心";
 "Breakdown" = "明细";
 "Process" = "进程";
@@ -251,17 +249,14 @@
 "Updates" = "更新";
 "Diagnostics" = "诊断";
 "Temp" = "温度";
-"Version %@ · Build %@" = "版本 %@ · 构建 %@";
+"Version %@ (%@) · macOS %@" = "版本 %@ (%@) · macOS %@";
 "15 minutes" = "15 分钟";
 "Service recommended" = "建议维修";
-"Generated" = "生成时间";
-"Fanito Diagnostics.txt" = "Fanito 诊断信息.txt";
+"Fanito Logs.txt" = "Fanito 日志.txt";
 "The update feed is not configured for this build." = "此构建未配置更新源。";
 "The Sparkle public key is not configured for this build." = "此构建未配置 Sparkle 公钥。";
-"Apple silicon" = "Apple 芯片";
 "MEM" = "内存";
 "macOS %@ (%@)" = "macOS %@（%@）";
-"Intel" = "Intel 芯片";
 "Higher of CPU and GPU" = "CPU、GPU 较高者";
 "CPU only" = "仅 CPU";
 "GPU only" = "仅 GPU";
@@ -388,6 +383,7 @@
 "Upload" = "上传";
 "Performance cores" = "性能核";
 "Efficiency cores" = "能效核";
+"Super core %d" = "超级核 %d";
 "Performance core %d" = "性能核 %d";
 "Efficiency core %d" = "能效核 %d";
 "App memory" = "App 内存";
@@ -444,3 +440,15 @@
 "macOS keeps taking the fans back from Fanito." = "macOS 一直把风扇收回，Fanito 保持不住控制。";
 "Fan %d stayed in manual mode after being handed back to macOS (%@)" = "风扇 %d 交还 macOS 后仍处于手动模式（%@）";
 "The fan controller didn't let macOS take the fans back (%@)" = "风扇控制器没让 macOS 接回风扇（%@）";
+"Notifications are turned off in System Settings" = "系统设置里已关闭 Fanito 的通知";
+"Fanito alerts can't appear until you allow them there." = "在那里允许通知后，Fanito 的告警才会弹出。";
+"Open Notification Settings" = "打开通知设置";
+"Login item needs your approval" = "登录项需要你批准";
+"Allow Fanito in System Settings to launch it at login." = "请在系统设置里允许 Fanito，登录时才会自动启动。";
+"Open Login Items" = "打开登录项";
+
+"Move Fanito to Applications first" = "请先把 Fanito 移到「应用程序」";
+"Drag it into the Applications folder, then open it again." = "拖到「应用程序」文件夹后再打开。";
+"Fanito couldn't retry automatically: %@" = "Fanito 没能自动重试：%@";
+"The Mac was asleep." = "Mac 一直在睡眠。";
+"Drag Fanito to the Applications folder, then open it again." = "请先把 Fanito 拖到「应用程序」文件夹，再打开。";

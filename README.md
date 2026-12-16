@@ -63,7 +63,7 @@ Fanito checks the active curve roughly every two seconds, even with a five-secon
 
 Fanito needs no account and collects no usage analytics. It stores preferences in macOS user defaults. To restore charts after a restart, it saves the last hour of temperature and fan readings about once a minute and on quit in `~/Library/Application Support/com.seaony.Fanito/thermal-history.json`. [Sparkle](https://sparkle-project.org/) checks for and downloads updates from GitHub Releases.
 
-**Settings → About → Export diagnostics** saves a text file where you choose. Review it before sharing. It includes your computer name, app and macOS versions, processor architecture, CPU and memory usage, mounted volume count and export time.
+**Settings → About → Export logs** saves a text file where you choose. Review it before sharing. Your home folder and the user name in file paths are replaced with `~` and `<user>`, and the computer name is not included. It contains app, macOS, and chip details, where the app is installed and whether its code signature is valid, temperature sensor and fan readings, which temperature sources your chip exposes, the fan control service state, Fanito's preference values, a summary of recent Fanito crash reports, the last 24 hours of Fanito's own logs, and the export time. If the app won't open, run `/Applications/Fanito.app/Contents/MacOS/Fanito --export-diagnostics ~/Desktop/fanito-diagnostics.txt` in Terminal to get the parts that don't need the app window, plus the control service's registration status and its `launchctl` state. Opening Fanito again while it runs, for example from Finder or Launchpad, brings up Settings, which helps when the menu bar icon is hidden.
 
 ## Build and test
 

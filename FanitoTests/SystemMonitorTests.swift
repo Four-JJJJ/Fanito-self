@@ -347,7 +347,7 @@ final class SystemMonitorTests: XCTestCase {
     }
 
     func testHistoryOnDiskContainsLastBucketAndRetainsPeakAcrossRestart() async throws {
-        let startTime = floor(Date.now.timeIntervalSince1970 / 5) * 5
+        let startTime = floor(Date.now.timeIntervalSince1970 / 5) * 5 - 120
         var first = sample(0, cpu: 90)
         first.date = Date(timeIntervalSince1970: startTime)
         var second = sample(2, cpu: 55)
@@ -360,7 +360,9 @@ final class SystemMonitorTests: XCTestCase {
         monitor.refresh()
         try await waitUntil { self.monitor.thermalRevision == 2 }
         monitor.refresh()
-        try await waitUntil { FileManager.default.fileExists(atPath: self.historyURL.path) }
+        try await waitUntil { self.monitor.thermalRevision == 3 }
+        // 样本都在过去，不会触发定时存盘，用退出通知同步落盘
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
         monitor.stop()
         start(sampler)
         XCTAssertEqual(monitor.thermalHistory.map(\.cpu), [55, 42])
@@ -425,5 +427,59 @@ final class SystemMonitorTests: XCTestCase {
         start(sampler)
         try await waitUntil { self.monitor.thermalHistory.count == 1 }
         XCTAssertEqual(monitor.thermalHistory.first?.cpu, 45)
+    }
+
+    func testHistoryReloadDropsFutureSamplesAndSortsByTime() throws {
+        let now = Date()
+        let saved = [SystemMonitor.ThermalSample(date: now.addingTimeInterval(-10), cpu: 2, fanRPM: []),
+                     SystemMonitor.ThermalSample(date: now.addingTimeInterval(7200), cpu: 99, fanRPM: []),
+                     SystemMonitor.ThermalSample(date: now.addingTimeInterval(-60), cpu: 1, fanRPM: [])]
+        try JSONEncoder().encode(saved).write(to: historyURL)
+        start(ScriptedSampler([sample(0)]))
+        XCTAssertEqual(monitor.thermalHistory.map(\.cpu), [1, 2])
+    }
+
+    func testClockRollbackOnlyDropsSamplesFromTheFuture() async throws {
+        var kept = sample(0, cpu: 30)
+        kept.date = Date(timeIntervalSince1970: 96_500)
+        var later = sample(0)
+        later.date = Date(timeIntervalSince1970: 100_000)
+        var earlier = sample(0, cpu: 50)
+        earlier.date = Date(timeIntervalSince1970: 98_000)
+        start(ScriptedSampler([kept, later, earlier]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        monitor.refresh()
+        try await waitUntil { self.monitor.thermalRevision == 2 }
+        monitor.refresh()
+        try await waitUntil { self.monitor.thermalRevision == 3 }
+        XCTAssertEqual(monitor.thermalHistory.map(\.date), [kept.date, earlier.date], "只丢晚于新样本的，更早的保留")
+    }
+
+    func testNonFiniteReadingsAreTreatedAsMissingAndHistoryStillSaves() async throws {
+        let startTime = floor(Date.now.timeIntervalSince1970 / 5) * 5
+        var first = sample(0, cpu: .infinity)
+        first.date = Date(timeIntervalSince1970: startTime)
+        var later = sample(70, cpu: 42)
+        later.date = first.date.addingTimeInterval(70)
+        start(ScriptedSampler([first, later]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        XCTAssertNil(monitor.thermalHistory.last?.cpu)
+        monitor.refresh()
+        try await waitUntil { FileManager.default.fileExists(atPath: self.historyURL.path) }
+        let saved = try JSONDecoder().decode([SystemMonitor.ThermalSample].self, from: Data(contentsOf: historyURL))
+        XCTAssertEqual(saved.count, 2)
+    }
+
+    func testSamplingIntervalIsClamped() {
+        start(ScriptedSampler([sample(0)]), interval: 0)
+        XCTAssertEqual(monitor.samplingInterval, 0.3)
+        monitor.setSamplingInterval(-1)
+        XCTAssertEqual(monitor.samplingInterval, 0.3)
+        monitor.setSamplingInterval(.nan)
+        XCTAssertEqual(monitor.samplingInterval, 0.5)
+        monitor.setSamplingInterval(100)
+        XCTAssertEqual(monitor.samplingInterval, 5)
+        monitor.setSamplingInterval(1)
+        XCTAssertEqual(monitor.samplingInterval, 1)
     }
 }

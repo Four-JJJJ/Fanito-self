@@ -37,7 +37,7 @@ final class SystemMonitor: ObservableObject {
     private var samplingControlOnly = false
     private var pendingRegularRefresh = false
     private var refreshTask: Task<Void, Never>?
-    private var samplingInterval: TimeInterval
+    private(set) var samplingInterval: TimeInterval
     /// 面板开着没有：采样快慢和面板里的动画都看它
     @Published private(set) var isPanelVisible = false
     /// 面板或设置开着：界面要跟着每次采样刷新
@@ -102,7 +102,7 @@ final class SystemMonitor: ObservableObject {
         self.defaults = defaults
         self.historyURL = historyURL
         self.alertMonitor = alertMonitor ?? AlertMonitor(defaults: defaults)
-        self.samplingInterval = samplingInterval
+        self.samplingInterval = Self.clampedInterval(samplingInterval)
         reloadMenuBarPreference()
         // 重启后接着画上次的温度图，缺的那段图上断开
         thermalHistory = Self.loadThermalHistory(from: historyURL)
@@ -224,7 +224,13 @@ final class SystemMonitor: ObservableObject {
         refreshTask = nil
     }
 
-    func setSamplingInterval(_ interval: TimeInterval) {
+    /// 设置页可选 0.3–5 秒；0、负数、NaN 会让定时器行为不可预期。
+    private static func clampedInterval(_ interval: TimeInterval) -> TimeInterval {
+        interval.isFinite ? min(max(interval, 0.3), 5) : 0.5
+    }
+
+    func setSamplingInterval(_ requested: TimeInterval) {
+        let interval = Self.clampedInterval(requested)
         guard samplingInterval != interval else { return }
         samplingInterval = interval
         start()
@@ -266,25 +272,31 @@ final class SystemMonitor: ObservableObject {
 
     private func appendThermalHistory(_ snapshot: SystemSnapshot) {
         let power = snapshot.power
-        let cpu = power.cpuTemperatureCelsius
-        let gpu = power.gpuTemperatureCelsius
-        let ssd = snapshot.driveHealth.temperatureCelsius
-        let battery = power.batteryTemperatureCelsius
+        // 非有限数会让 JSONEncoder 抛错、整小时存不下，按缺失处理
+        func finite(_ value: Double?) -> Double? { value.flatMap { $0.isFinite ? $0 : nil } }
+        let cpu = finite(power.cpuTemperatureCelsius)
+        let gpu = finite(power.gpuTemperatureCelsius)
+        let ssd = finite(snapshot.driveHealth.temperatureCelsius)
+        let battery = finite(power.batteryTemperatureCelsius)
 
         var peak: Double? = cpu
         if let gpu { peak = peak.map { max($0, gpu) } ?? gpu }
         if let ssd { peak = peak.map { max($0, ssd) } ?? ssd }
         if let battery { peak = peak.map { max($0, battery) } ?? battery }
 
+        // 时钟被往回调：只丢掉落在「未来」的那些，之前的历史照常保留
+        if let last = thermalHistory.last, last.date.timeIntervalSince(snapshot.date) > Self.thermalBucketSeconds {
+            thermalHistory.removeAll { $0.date > snapshot.date }
+        }
         let sample = ThermalSample(
             date: snapshot.date,
             cpu: cpu,
             gpu: gpu,
             ssd: ssd,
             battery: battery,
-            fanRPM: power.fans.map(\.revolutionsPerMinute),
+            fanRPM: power.fans.map(\.revolutionsPerMinute).filter(\.isFinite),
             peak: peak,
-            fanPercent: Self.fanPercent(power.fans)
+            fanPercent: finite(Self.fanPercent(power.fans))
         )
         let bucket = floor(snapshot.date.timeIntervalSince1970 / Self.thermalBucketSeconds)
         if let last = thermalHistory.last,
@@ -346,8 +358,12 @@ final class SystemMonitor: ObservableObject {
     private static func loadThermalHistory(from url: URL?) -> [ThermalSample] {
         guard let url, let data = try? Data(contentsOf: url) else { return [] }
         do {
-            let cutoff = Date().addingTimeInterval(-thermalRetention)
-            return try JSONDecoder().decode([ThermalSample].self, from: data).filter { $0.date >= cutoff }
+            let now = Date()
+            let cutoff = now.addingTimeInterval(-thermalRetention)
+            // 电池耗尽 RTC 复位或改过时间会留下未来样本，丢掉并按时间排好
+            return try JSONDecoder().decode([ThermalSample].self, from: data)
+                .filter { $0.date >= cutoff && $0.date <= now.addingTimeInterval(60) }
+                .sorted { $0.date < $1.date }
         } catch {
             log.error("Thermal history unreadable: \(error.localizedDescription, privacy: .public)")
             return []

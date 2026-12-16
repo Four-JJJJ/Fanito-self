@@ -4,8 +4,11 @@ import UserNotifications
 final class AlertSettings: SettingsPage {
     private var notificationError: String?
     private var requestingPermission = false
+    /// 系统设置里关掉了 Fanito 的通知权限
+    private var systemDenied = false
     private struct LayoutState: Equatable {
         let enabled: Bool
+        let denied: Bool
         let footnote: String?
         let error: String?
     }
@@ -19,6 +22,39 @@ final class AlertSettings: SettingsPage {
     private let memory = ThresholdCell("Memory used", key: PreferenceKey.memoryAlertThreshold, initial: 90)
     private let temperature = ThresholdCell("CPU temperature", key: PreferenceKey.temperatureAlertThreshold, initial: 80, unit: "°C")
     private let disk = ThresholdCell("Disk space used", key: PreferenceKey.diskAlertThreshold, initial: 90, hint: "boot volume")
+
+    private var activeObserver: NSObjectProtocol?
+    private var authorization: UNAuthorizationStatus?
+
+    override func didShow() {
+        recheckPermission()
+        // 用户去系统设置改完权限再切回来时重新检查
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recheckPermission() }
+        }
+    }
+
+    override func didHide() {
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        activeObserver = nil
+    }
+
+    /// 重新查系统里的通知权限；权限变了就刷新页面，并清掉已经失效的错误提示。
+    private func recheckPermission() {
+        Task { @MainActor [weak self] in
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            let status = settings.authorizationStatus
+            let denied = status == .denied
+            guard let self, status != self.authorization || denied != self.systemDenied else { return }
+            self.authorization = status
+            self.systemDenied = denied
+            // 权限已经放行时，之前「没有授权」的错误提示就失效了
+            if status != .denied, status != .notDetermined { self.notificationError = nil }
+            self.refresh()
+        }
+    }
 
     override func refresh() {
         let defaults = UserDefaults.standard
@@ -47,11 +83,12 @@ final class AlertSettings: SettingsPage {
         } else {
             footnote = nil
         }
-        let state = LayoutState(enabled: enabled, footnote: footnote, error: notificationError)
+        let state = LayoutState(enabled: enabled, denied: systemDenied, footnote: footnote, error: notificationError)
         guard state != layoutState else { return }
+        let deniedChanged = layoutState?.denied != systemDenied
         layoutState = state
         let error = notificationError.map { FanitoLocalization.string($0) }
-        if let notifications, let thresholds {
+        if !deniedChanged, let notifications, let thresholds {
             notifications.setFooter(error, color: FanitoSettingsTheme.error)
             thresholds.setFooter(footnote)
             updateLayout {
@@ -59,9 +96,21 @@ final class AlertSettings: SettingsPage {
             }
             return
         }
+        var rows: [NSView] = []
+        if systemDenied {
+            rows.append(FanitoSideRow(
+                FanitoLocalization.string("Notifications are turned off in System Settings"),
+                detail: FanitoLocalization.string("Fanito alerts can't appear until you allow them there."),
+                control: FanitoFlatButton(FanitoLocalization.string("Open Notification Settings")) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            ))
+        }
         let notifications = FanitoFormSection(
             title: FanitoLocalization.string("Notifications"),
-            rows: [
+            rows: rows + [
                 FanitoSideRow(
                     FanitoLocalization.string("Notification banner"),
                     detail: FanitoLocalization.string(
@@ -103,6 +152,7 @@ final class AlertSettings: SettingsPage {
             }
             self?.requestingPermission = false
             self?.refresh()
+            self?.recheckPermission()
         }
     }
 }
@@ -131,8 +181,8 @@ private final class ThresholdCell: NSView {
         addSubview(reading)
         addSubview(value)
 
-        stepper.minValue = 20
-        stepper.maxValue = 100
+        stepper.minValue = AlertMonitor.thresholdRange.lowerBound
+        stepper.maxValue = AlertMonitor.thresholdRange.upperBound
         stepper.increment = 5
         stepper.valueWraps = false
         stepper.target = self

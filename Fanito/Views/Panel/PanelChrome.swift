@@ -36,7 +36,7 @@ final class PanelHeader: NSView {
         version.title = available.map { FanitoLocalization.format("New version %@", $0) } ?? "v\(current)"
         version.contentTintColor = available == nil ? FanitoPalette.foregroundSecondary : .controlAccentColor
         version.isEnabled = updates.canCheckForUpdates
-        version.toolTip = FanitoLocalization.string(available == nil ? "Check for Updates…" : "Install the new version")
+        version.toolTip = FanitoLocalization.string(available == nil ? "Check for updates" : "Install the new version")
         version.setAccessibilityLabel(version.title)
         let width = min(260, ceil((version.title as NSString).size(withAttributes: [.font: version.font!]).width) + 22)
         version.frame = NSRect(x: bounds.width + 4 - width, y: 14, width: width, height: 22)

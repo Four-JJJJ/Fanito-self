@@ -1,8 +1,11 @@
 import AppKit
 import ServiceManagement
+import os
 
 final class GeneralSettings: SettingsPage {
+    private static let log = Logger(subsystem: FanitoService.appBundleID, category: "settings")
     private var loginItemError: String?
+    private var needsLoginApproval = false
     private lazy var fonts = FanitoFont.options()
     private var fontFamily: String?
     private var appearancePicker: FanitoMenuPicker?
@@ -16,10 +19,15 @@ final class GeneralSettings: SettingsPage {
         let appearance = AppAppearance(rawValue: defaults.string(forKey: PreferenceKey.appearance) ?? "") ?? .system
         let samplingInterval = defaults.object(forKey: PreferenceKey.samplingInterval) as? Double ?? 0.5
         let intervals = [0.3, 0.5, 1.0, 2.0, 5.0]
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        // 需要批准时系统已登记，开关保持开，并提示去系统设置批准
+        let loginStatus = SMAppService.mainApp.status
+        login.state = loginStatus == .enabled || loginStatus == .requiresApproval ? .on : .off
+        let approval = loginStatus == .requiresApproval
+        let approvalChanged = approval != needsLoginApproval
+        needsLoginApproval = approval
         dock.state = defaults.bool(forKey: PreferenceKey.showDockIcon) ? .on : .off
         // 换字体才需重新测量整页。其它偏好变化保留原菜单和焦点。
-        if fontFamily == FanitoFont.family {
+        if fontFamily == FanitoFont.family && !approvalChanged {
             appearancePicker?.updateSelection(AppAppearance.allCases.firstIndex(of: appearance))
             intervalPicker?.updateSelection(intervals.firstIndex(of: samplingInterval))
             return
@@ -47,10 +55,18 @@ final class GeneralSettings: SettingsPage {
             ))
         ])
 
-        let startup = FanitoFormSection(title: FanitoLocalization.string("Startup"), rows: [
-            FanitoSideRow(FanitoLocalization.string("Launch at login"), control: login),
-            FanitoSideRow(FanitoLocalization.string("Show Dock icon"), control: dock)
-        ], footer: loginItemError, footerColor: FanitoSettingsTheme.error)
+        var startupRows = [FanitoSideRow(FanitoLocalization.string("Launch at login"), control: login)]
+        if approval {
+            startupRows.append(FanitoSideRow(
+                FanitoLocalization.string("Login item needs your approval"),
+                detail: FanitoLocalization.string("Allow Fanito in System Settings to launch it at login."),
+                control: FanitoFlatButton(FanitoLocalization.string("Open Login Items")) {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            ))
+        }
+        startupRows.append(FanitoSideRow(FanitoLocalization.string("Show Dock icon"), control: dock))
+        let startup = FanitoFormSection(title: FanitoLocalization.string("Startup"), rows: startupRows, footer: loginItemError, footerColor: FanitoSettingsTheme.error)
         self.startup = startup
 
         let intervalTitle = FanitoLocalization.string("Sampling interval")
@@ -81,6 +97,7 @@ final class GeneralSettings: SettingsPage {
             loginItemError = nil
         } catch {
             loginItemError = error.localizedDescription
+            Self.log.error("Login item change failed: \(error.localizedDescription, privacy: .public)")
         }
         updateLayout { startup?.setFooter(loginItemError, color: FanitoSettingsTheme.error) }
         refresh()

@@ -11,28 +11,28 @@
 | 数据 | 来源 | 评级 | 口径与限制 |
 | --- | --- | --- | --- |
 | CPU 总占用率、每核心占用率 | [host_processor_info](https://developer.apple.com/documentation/kernel/1502854-host_processor_info) 的 `PROCESSOR_CPU_LOAD_INFO` | A/D | 相邻两次采样的非空闲 tick 增量占总增量的比例。首次没有差值，显示 0。 |
-| 核心分组 | `IODeviceTree:/cpus` 的 `cluster-type`、`logical-cpu-id` | C | 用能效核 ID 划分性能核和能效核，读不到时按核心编号显示。 |
+| 核心分组 | `IODeviceTree:/cpus` 的 `cluster-type`、`logical-cpu-id` | C | 按 `cluster-type` 划分超级核、性能核和能效核：M5 起 `P` 是超级核、`M` 是性能核，之前 `P` 是性能核，`E` 始终是能效核。只有一种核或读不到时按核心编号显示。 |
 | 内存总量、已用量 | [ProcessInfo](https://developer.apple.com/documentation/foundation/processinfo) 的 `physicalMemory` 和 [host_statistics64](https://developer.apple.com/documentation/kernel/1502863-host_statistics64) 的 `HOST_VM_INFO64` | A/D | 已用量取总量减去 `(free_count + external_page_count) × 页大小`，最低为 0。提醒使用已用量占总量的比例。 |
 | 联动内存、压缩内存、App 内存 | `wire_count`、`compressor_page_count` 和已用量 | A/D | 前两项分别乘以页大小。App 内存由已用量扣除前两项估算，最低为 0。 |
 | 内存压力 | `sysctl kern.memorystatus_vm_pressure_level` | C | 独立于内存使用率。警告或严重时，面板将内存数字标红。 |
-| GPU 利用率 | `IOAccelerator → PerformanceStatistics → Device Utilization %` | C | 多个设备取最高读数。没有可用的统计字典时显示空缺。 |
+| GPU 利用率 | `IOAccelerator → PerformanceStatistics → Device Utilization %`，没有时用 `GPU Activity(%)` | C | 多个设备取最高读数。跳过 `AGCInfo.poweredOffByAGC` 不为 0 的加速器（双显卡机型休眠的独显统计是陈旧的）；两个键都没有的加速器直接跳过，不当 0。全部读不到时显示空缺。 |
 | 主网络接口 | [System Configuration](https://developer.apple.com/documentation/systemconfiguration) 的 `SCDynamicStore`、`if_nametoindex` | A/B | 优先选择 IPv4 的 `PrimaryInterface`，缺失时查 IPv6。仅统计该接口，忽略回环和未运行的接口。 |
 | 下载、上传速率 | `sysctl NET_RT_IFLIST2` 返回的 `ifi_ibytes`、`ifi_obytes` | B/D | 字节增量除以经过时间。接口名或索引变化时重建基线。单次读取失败时显示 0，保留最后一次有效计数与时间。 |
-| 启动卷容量 | `statfs("/")` 的 `f_blocks`、`f_bavail`、`f_bsize` | B/D | 块数乘以块大小得到总量和可用量，二者之差为已用量。磁盘空间提醒只看启动卷。 |
+| 启动卷容量 | 总量取 `statfs("/")` 的 `f_blocks × f_bsize`，可用量取 `URLResourceValues.volumeAvailableCapacityForImportantUsage` | A/B/D | 可用量与访达口径一致，含可清除空间；读不到时回落到 `statfs` 的 `f_bavail × f_bsize`。总量与可用量之差为已用量。磁盘空间提醒只看启动卷。 |
 | 磁盘读写速率 | `IOBlockStorageDriver → Statistics` 的 `Bytes (Read)`、`Bytes (Write)` | C/D | 按设备的注册表 ID 分别计算读写速率，再合计。新设备先建立基线，读取中断后从该设备上次有效读数计算。外接盘也可能计入。 |
 
 ## 2. 电源、温度与风扇
 
 | 数据 | 来源 | 评级 | 口径与限制 |
 | --- | --- | --- | --- |
-| 电量、充电状态、剩余时间 | [IOKit Power Sources](https://developer.apple.com/documentation/iokit/kiopscurrentcapacitykey) | A/D | 使用首个电源的当前容量和最大容量计算百分比。剩余时间为负时按未知处理。 |
-| 外接电源、循环次数 | `AppleSmartBattery` 的 `ExternalConnected`、`CycleCount` | C | 取决于硬件提供的属性。 |
-| 整机功耗、适配器输入功率 | `PowerTelemetryData` 的 `SystemLoad`、`SystemPowerIn` | C/D | 分别从毫瓦换算为瓦，菜单栏的功耗取整机负载。 |
+| 电量、充电状态、剩余时间 | [IOKit Power Sources](https://developer.apple.com/documentation/iokit/kiopscurrentcapacitykey) | A/D | 只取类型为内置电池（`kIOPSInternalBatteryType`）的电源，接 UPS 时不会把 UPS 当电池；没有内置电池就不显示电量。用其当前容量和最大容量计算百分比。剩余时间为负时按未知处理。 |
+| 外接电源、循环次数 | `AppleSmartBattery` 的 `ExternalConnected`、`CycleCount` | C | 取决于硬件提供的属性。没有内置电池的 Mac 视为一直接着电。 |
+| 整机功耗、适配器输入功率 | `PowerTelemetryData` 的 `SystemLoad`、`SystemPowerIn`；没有 `SystemLoad` 时读 SMC 的 `PSTR` | C/D | 遥测值从毫瓦换算为瓦，笔记本优先用它。`PSTR`（Mac mini、Mac Studio、iMac、Mac Pro 等没有电池遥测的机型）按类型解码：`flt`、整数、`ioft`（48.16 定点）以及位数能对上 16 位的 `spXY`、`fpXY`，只接受 0.5–500 W 的值，其余按读不到处理。菜单栏的功耗取整机负载。适配器输入功率仍只来自电池遥测。 |
 | 电池功率 | `Voltage`、`InstantAmperage` | C/D | 电压和电流分别换算为伏和安后相乘，正数表示电池充电，负数表示电池供电。 |
 | 电池温度 | `AppleSmartBattery.Temperature` 或电池包、电池的 `BatteryData.Temperature` | C/D | 原始值除以 100 得摄氏度。 |
-| CPU、GPU 温度 | [SensorBridge](../Fanito/Services/SensorBridge.m) 的 IOHID 温度服务和 [SMC 读取器](../Fanito/Services/SMCSensorReader.swift) | C/D | 按 CPU、GPU 分组，对 10–110°C 的有效读数分别求平均。缺失时，M3 和 Intel 机型会尝试对应的 SMC 键。 |
-| SSD 温度 | NVMe SMART 的 `TEMPERATURE` | C/D | 采用首个成功读取的 NVMe 设备，按开尔文换算。失败时历史图可能沿用旧值，调速曲线会排除标为过期的读数。 |
-| 风扇转速和范围 | SMC 的 `FNum`、`FxAc`、`FxMn`、`FxMx` | C | 逐台读取实际转速，缓存硬件范围。无风扇或读不到时可能没有读数。 |
+| CPU、GPU 温度 | [SensorBridge](../Fanito/Services/SensorBridge.m) 的 IOHID 温度服务和 [SMC 读取器](../Fanito/Services/SMCSensorReader.swift) | C/D | 按 CPU、GPU 分组，对 10–120°C 的有效读数分别求平均（满载时 105°C 以上的读数也要算进去）。CPU 按顺序取第一个有读数的来源：IOHID 的 `pACC/eACC MTR Temp`；按 `machdep.cpu.brand_string` 的芯片代际（M1 到 M6、A18 Pro）选用的那一套 SMC 键；Intel 自己的键；最后是仅 Apple 芯片可用、与代际无关的 IOHID `PMU tdie*` 平均值；满载时它比 CPU 键表的平均值低 10 °C 以上（M3 Max 实测满载 60.7 °C 对 73.3 °C），所以只在本代键表读不到时才用。各代键名含义不同，不会混用。GPU 没有通用保底，只用 IOHID 的 `GPU MTR Temp` 或对应代际的 SMC 键。MTR CPU、tdie、GPU 的发现状态分别记录：只有 MTR CPU 与 GPU 都找到才停止探测；只有 tdie 或缺 GPU 的机型约每 5 分钟重新探测一次，tdie 不会顶替 MTR 的发现状态。每次采样把实际采用的来源（如 `HID MTR`、`SMC M5 table`、`PMU tdie`）和参与平均的传感器随快照保存，诊断报告的「当前读数」里显示。 |
+| SSD 温度 | NVMe SMART 的 `TEMPERATURE`；失败时 Apple 芯片取 IOHID `NAND CH*` 平均，Intel 取 SMC `TH0A` 到 `TH9V` 一类的键 | C/D | SMART 只读内置盘（`Protocol Characteristics` 的 `Physical Interconnect Location` 为 `Internal`）；内置盘全部读失败就算失败、走兜底与过期处理，不会改用外置盘驱动风扇曲线，只有完全没有内置 NVMe 时才读外置盘（不缓存）。按开尔文换算，只接受 10–120°C，读成功但温度无效（如 0 K）按失败处理。SMART 和兜底都失败时，历史图可能沿用旧值，调速曲线会排除标为过期的读数。 |
+| 风扇转速和范围 | SMC 的 `FNum`、`FxAc`、`FxMn`、`FxMx` | C | 逐台读取实际转速，缓存硬件范围。实际转速必须是有限值且小于 100000，否则跳过该风扇。无风扇或读不到时可能没有读数。SMC 返回「键不存在」的键 60 秒内不再读，之后允许重试（开机和唤醒时偶发的瞬时错误不会让键永久失效）。 |
 | 目标转速 | `FxTg` 或 [FanController](../Fanito/Services/FanController.swift) 计算的目标 | C/D | 自动模式读取系统目标，Fanito 接管时优先显示计算目标。实际转速单独显示。 |
 
 [温度曲线](../Fanito/Models/FanControl/FanCurve.swift) 可选 CPU、GPU、二者中较高的有效温度、SSD 或电池。控制点按摄氏度和百分比设置，每台风扇的 0% 到 100% 对应各自的最低到最高转速。预设日常调速有降速滞后和步长限制，实际下发的目标可能与当前温度直接查曲线所得的值不同。
@@ -62,4 +62,4 @@
 
 偏好设置和预设存入 macOS 的 `UserDefaults`。温度与风扇历史约每分钟保存一次，正常退出时有变动会再保存。文件位于 `~/Library/Application Support/com.seaony.Fanito/thermal-history.json`。启动时只载入最近一小时的数据，未运行期间不补采。
 
-面板底部的运行时间取自 `ProcessInfo.systemUptime`。[关于页](../Fanito/Views/Settings/AboutSettings.swift) 仅在用户导出诊断报告时查询电脑名称和已挂载卷数。名称优先取 `SCDynamicStoreCopyComputerName`，读不到时使用主机名。报告还包含应用版本和构建号、macOS 版本和构建号、处理器架构、CPU 与内存使用率及导出时间，保存在用户选择的位置。
+面板底部的运行时间取自 `ProcessInfo.systemUptime`。[诊断报告](../Fanito/Services/DiagnosticsReport.swift) 只在用户于关于页导出时生成，保存在用户选择的位置，不包含电脑名称。报告里的家目录换成 `~`，路径里的用户名换成 `<user>`。内容依次是：基本信息（含已挂载卷数）、安装与签名、硬件（型号、芯片、核心布局）、当前读数（含 CPU/GPU 温度、整机功耗和 SSD 温度各自的取值来源）、原始传感器（IOHID 温度服务以及 SMC 的 T、F、P 键）、各来源温度的探测证据（候选键逐个读取结果、会采用哪个来源、电池服务）、风扇控制状态、App 偏好设置、最近 7 天的 Fanito 崩溃报告摘要，以及最近 24 小时 Fanito 与控制服务的日志。命令行导出（`--export-diagnostics`）没有运行中的控制器，风扇控制节改为列出服务注册状态、App 期望的服务构建号和 `launchctl print` 里的 state、pid、runs、last exit code。

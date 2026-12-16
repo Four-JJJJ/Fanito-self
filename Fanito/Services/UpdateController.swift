@@ -1,6 +1,7 @@
 import Combine
 import AppKit
 import Foundation
+import os
 import Sparkle
 
 @MainActor
@@ -32,7 +33,13 @@ private final class UpdateWindowLevelCoordinator: NSObject, SPUStandardUserDrive
 /// Sparkle 正常检查（每日自动检查、手动检查）的结果：找到就是新版本号，没有就是 nil
 @MainActor
 private final class UpdateResultDelegate: NSObject, SPUUpdaterDelegate {
+    private static let log = Logger(subsystem: FanitoService.appBundleID, category: "update")
     var onResult: ((String?) -> Void)?
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let nsError = error as NSError
+        Self.log.error("Update check failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) message=\(nsError.localizedDescription, privacy: .public)")
+    }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         onResult?(item.displayVersionString)

@@ -35,12 +35,14 @@ final class FanitoHelperService: NSObject, NSXPCListenerDelegate, FanitoHelperPr
     }
 
     func run() {
+        Self.log.notice("Helper started: build=\(self.launchBuild, privacy: .public) pid=\(getpid())")
         listener.resume()
         RunLoop.current.run()
     }
 
     /// 收到 SIGTERM / SIGINT 时先交还风扇再退出。
     func restoreForShutdown() {
+        Self.log.notice("Helper received a termination signal")
         // 先打断硬件队列上正在等待的解锁。唤醒事件不能撤销退出请求。
         unlockAbort.beginHandBack()
         defer { unlockAbort.endHandBack() }

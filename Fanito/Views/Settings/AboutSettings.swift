@@ -1,8 +1,12 @@
 import AppKit
 
 final class AboutSettings: SettingsPage {
-    private var exportError: String?
-    private var language: AppLanguage { FanitoLocalization.currentLanguage }
+    // 导出状态放在页面之外：切走设置页会销毁实例，导出完成时不能再碰旧页面（刷新会通过高度回调改动设置窗口）
+    private static var exportError: String?
+    private static var isExporting = false
+    private static weak var visiblePage: AboutSettings?
+    private var exportError: String? { Self.exportError }
+    private var isExporting: Bool { Self.isExporting }
 
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -10,6 +14,12 @@ final class AboutSettings: SettingsPage {
 
     private var build: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+    }
+
+    override func didShow() { Self.visiblePage = self }
+
+    override func didHide() {
+        if Self.visiblePage === self { Self.visiblePage = nil }
     }
 
     override func refresh() {
@@ -25,7 +35,7 @@ final class AboutSettings: SettingsPage {
 
         let secondary = FanitoSettingsTheme.secondaryText
         let versionLabel = SettingsLabel(
-            FanitoLocalization.format("Version %@ · Build %@", version, build),
+            FanitoLocalization.format("Version %@ (%@) · macOS %@", version, build, FanitoSystemInfo.versionNumber),
             size: 12, color: secondary
         )
         versionLabel.font = .fanitoDigits(ofSize: 12, weight: .regular)
@@ -36,8 +46,9 @@ final class AboutSettings: SettingsPage {
         ) { [weak self] in self?.updates.checkForUpdates() }
         check.isEnabled = updates.canCheckForUpdates
         let export = FanitoFlatButton(
-            FanitoLocalization.string("Export diagnostics…"), symbol: "square.and.arrow.up"
+            FanitoLocalization.string("Export logs"), symbol: "square.and.arrow.up"
         ) { [weak self] in self?.exportDiagnostics() }
+        export.isEnabled = !isExporting
         let quit = FanitoFlatButton(FanitoLocalization.string("Quit"), destructive: true, symbol: "power") {
             NSApp.terminate(nil)
         }
@@ -53,7 +64,6 @@ final class AboutSettings: SettingsPage {
             (SettingsLabel("Fanito", size: 20, weight: .semibold), 16),
             (SettingsLabel(FanitoLocalization.string("Every spin, just right."), color: secondary), 4),
             (versionLabel, 12),
-            (SettingsLabel(FanitoSystemInfo.description(language: language), size: 12, color: secondary), 2),
             (buttons, 24)
         ]
         if let message = exportError ?? updates.configurationError.map({ FanitoLocalization.string($0) }) {
@@ -75,26 +85,25 @@ final class AboutSettings: SettingsPage {
     }
 
     private func exportDiagnostics() {
+        guard !isExporting else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = FanitoLocalization.string("Fanito Diagnostics.txt")
+        panel.nameFieldStringValue = FanitoLocalization.string("Fanito Logs.txt")
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        let snapshot = monitor.snapshot
-        let report = """
-        Fanito \(version) (\(build))
-        \(FanitoSystemInfo.description(language: language))
-        \(FanitoLocalization.string("Host")): \(SystemSampler.computerName())
-        CPU: \(Int(snapshot.cpu.total.rounded()))%
-        \(FanitoLocalization.string("Memory")): \(Int(snapshot.memory.usedPercent.rounded()))%
-        \(FanitoLocalization.string("Volumes")): \(SystemSampler.mountedVolumeCount())
-        \(FanitoLocalization.string("Generated")): \(Date.now.formatted(.dateTime.year().month().day().hour().minute().second().locale(language.locale)))
-        """
-        do {
-            try report.write(to: url, atomically: true, encoding: .utf8)
-            exportError = nil
-        } catch {
-            exportError = error.localizedDescription
-        }
+        // 读传感器和 log show 在后台跑，导出期间按钮禁用
+        Self.isExporting = true
         refresh()
+        let (monitor, fanController) = (monitor, fanController)
+        Task {
+            let report = await DiagnosticsReport.generate(monitor: monitor, fanController: fanController)
+            do {
+                try report.write(to: url, atomically: true, encoding: .utf8)
+                Self.exportError = nil
+            } catch {
+                Self.exportError = error.localizedDescription
+            }
+            Self.isExporting = false
+            Self.visiblePage?.refresh()
+        }
     }
 }

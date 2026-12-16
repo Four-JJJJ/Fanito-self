@@ -146,7 +146,7 @@ final class FanControlSection: NSView {
         if relocalize || service?.state != controller.serviceState {
             service = nil
             switch controller.serviceState {
-            case .notInstalled, .requiresApproval, .unavailable:
+            case .notInstalled, .requiresApproval, .unavailable, .needsApplicationsFolder:
                 service = FanServiceCard(controller: controller)
             case .ready, .checking: break
             }
