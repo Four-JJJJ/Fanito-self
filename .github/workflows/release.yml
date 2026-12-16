@@ -23,8 +23,30 @@ on:
 
 jobs:
   release:
-    uses: Seaony/mac-release-hub/.github/workflows/mac-release.yml@main
-    with:
-      version: ${{ inputs.version || '' }}
-      dry_run: ${{ inputs.dry_run || false }}
-      release_note: ${{ inputs.release_note || '' }}
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 90
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 执行统一发版流程
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          RELEASE_NOTE: ${{ inputs.release_note || '' }}
+          RELEASE_BRANCH: master
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+          [[ -x "$HOME/.mac-release/unlock-keychain.sh" ]] && "$HOME/.mac-release/unlock-keychain.sh"
+          entry="$(mktemp /tmp/ci-release.XXXXXX)"
+          trap 'rm -f "$entry"' EXIT
+          gh api -H "Accept: application/vnd.github.raw" \
+            repos/Seaony/mac-release-hub/contents/scripts/ci-release.sh > "$entry"
+          chmod +x "$entry"
+          "$entry"
