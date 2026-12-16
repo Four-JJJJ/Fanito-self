@@ -1,0 +1,30 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（例如 1.2.3）"
+        required: true
+        type: string
+      dry_run:
+        description: "仅试跑（不提交、不推送、不发布）"
+        required: false
+        type: boolean
+        default: true
+      release_note:
+        description: "附在本次更新说明末尾的临时提示（可选）"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  release:
+    uses: Seaony/mac-release-hub/.github/workflows/mac-release.yml@main
+    with:
+      version: ${{ inputs.version || '' }}
+      dry_run: ${{ inputs.dry_run || false }}
+      release_note: ${{ inputs.release_note || '' }}
