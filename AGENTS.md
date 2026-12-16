@@ -55,15 +55,18 @@ xcodebuild test -project Fanito.xcodeproj -scheme Fanito -destination 'platform=
 
 ## 发布版本
 
-- 完整发布说明以 `docs/RELEASING.md` 为准；任何发布方式都不得手工修改生成的 `appcast.xml`，不得移动已经发布的版本标签。
-- Fanito 已迁移至 Mac mini 的 GitHub Self-hosted Runner 自动发版（`.github/workflows/release.yml` → `Seaony/mac-release-hub`），**不在主力机本地构建、签名或公证发版**；Fanito 专属差异配置仍在 `scripts/release-config.sh`。
-- 正式发版流程：先完成源码提交并推送到 `origin/master`（确保工作区干净、`HEAD == origin/master`），再打注释标签并推送触发 Runner：
-  ```bash
-  git tag -a v<MAJOR.MINOR.PATCH> -m "Fanito <MAJOR.MINOR.PATCH>"
-  git push origin v<MAJOR.MINOR.PATCH>
-  ```
-- 仅试跑（`--dry-run`）或需要附加临时 `RELEASE_NOTE` 时，通过 GitHub Actions 手动触发：
-  ```bash
-  gh workflow run release.yml --ref master -f version=<MAJOR.MINOR.PATCH> -f dry_run=true -f release_note=""
-  ```
-- Runner 会自动在 Mac mini 上推导递增 build number、构建 `arm64`/`x86_64` 通用包、签名、打 DMG、提交 Apple 公证并装订、生成带 EdDSA 签名的 `appcast.xml` 与 GitHub Release；产物与断点缓存保存在 Mac mini 的 `~/release-cache/Fanito/v<版本号>/`。中途因网络或公证排队超时失败时，直接重跑失败的 GitHub Actions run（`gh run rerun <run_id>`），脚本会按 `notary-id` 断点续等。
+- 完整发布说明以 `docs/RELEASING.md` 为准；任何发布方式都不得手工修改生成的 `appcast.xml`，不得删除或移动已经发布的版本标签。
+- **重要（覆盖全局 `mac-release` 技能）**：Fanito 已全面迁移到局域网 Mac mini 的 GitHub Self-hosted Runner 自动发版（`.github/workflows/release.yml` → `Seaony/mac-release-hub`）。**绝对不要在主力机本地运行 `~/.agents/skills/mac-release/scripts/mac-release` 或手工执行构建、签名、公证**；Fanito 专属差异配置仍在 `scripts/release-config.sh`。
+- 用户要求“发版 / 发布新版本”时，AI 必须按以下闭环执行：
+  1. 确认所有待发源码已合并到 `master`、工作区干净，并已推送到 `origin/master`（若用户未指定版本号，先用 `gh release list --limit 1` 查上一版后确定新版本号；如有手写更新说明先提交 `docs/release-notes/v<版本号>.md`）。
+  2. **常规正式发版**：打注释标签并推送，自动触发 Mac mini Runner：
+     ```bash
+     git tag -a v<MAJOR.MINOR.PATCH> -m "Fanito <MAJOR.MINOR.PATCH>"
+     git push origin v<MAJOR.MINOR.PATCH>
+     ```
+     若需要试跑（`dry_run=true`）或附加临时 `release_note`，改用手动触发：
+     ```bash
+     gh workflow run release.yml --ref master -f version=<MAJOR.MINOR.PATCH> -f dry_run=false -f release_note="……"
+     ```
+  3. **盯完并验收**：触发后通过 `gh run list --workflow release.yml --limit 1` 拿到 run ID，用 `gh run watch <run_id> --exit-status` 后台跟进直到结束；成功后核实 `gh release view v<版本号>` 已公开再向用户汇报，不要推完标签就撒手不管。
+  4. **失败处理**：先用 `gh run view <run_id> --log-failed` 查清原因。若是网络或 Apple 公证排队超时，直接 `gh run rerun <run_id>`（Mac mini 会在 `~/release-cache/Fanito/v<版本号>/` 保留 `notary-id` 断点续等，绝不要回退到本地发版）。若是代码编译问题，修复并推到 `master` 后按实际情况处理。
