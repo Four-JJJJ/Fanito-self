@@ -342,6 +342,14 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertTrue(monitor.samplingDemand.gpu)
     }
 
+    func testClosedPanelSamplesAtTheChosenInterval() async throws {
+        // 面板关着曾降到 2 秒一次，GPU 小图一分钟只攒 30 个点，打开时只有右半截
+        let sampler = ScriptedSampler([sample(0)])
+        start(sampler, interval: 0.3)
+        XCTAssertFalse(monitor.isPanelVisible)
+        try await waitUntil(timeout: 1.5) { await sampler.requests.count >= 4 }
+    }
+
     func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
         defaults.set(false, forKey: PreferenceKey.showTemperature)
         defaults.set(false, forKey: PreferenceKey.showGPU)

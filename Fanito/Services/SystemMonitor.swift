@@ -207,7 +207,7 @@ final class SystemMonitor: ObservableObject {
 
     func start() {
         timer?.cancel()
-        timer = Timer.publish(every: activeInterval, tolerance: Self.timerTolerance(for: activeInterval),
+        timer = Timer.publish(every: samplingInterval, tolerance: Self.timerTolerance(for: samplingInterval),
                               on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in self?.refresh() }
@@ -217,7 +217,7 @@ final class SystemMonitor: ObservableObject {
     /// 慢速档额外只采温控字段，不改变面板图表、网络或磁盘的采样间隔。
     private func updateControlTimer(_ mode: FanController.Mode) {
         let interval = FanCurveControlTarget.stepInterval
-        guard mode != .automatic, activeInterval > interval else {
+        guard mode != .automatic, samplingInterval > interval else {
             controlTimer = nil
             return
         }
@@ -233,10 +233,6 @@ final class SystemMonitor: ObservableObject {
     }
 
     private var isLive: Bool { isPanelVisible || (isSettingsOpen && settingsNeedsLiveData) }
-
-    private var activeInterval: TimeInterval {
-        isLive ? samplingInterval : max(samplingInterval, 2)
-    }
 
     func setPanelVisible(_ isVisible: Bool) {
         guard isPanelVisible != isVisible else { return }
