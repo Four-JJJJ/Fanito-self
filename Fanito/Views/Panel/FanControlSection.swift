@@ -27,6 +27,7 @@ final class FanControlSection: NSView {
     private let disclosures = NSHostingView(rootView: FanDisclosures(cards: [], animated: false))
     private var disclosureFrame = NSRect.zero
     private var wasActive = false
+    private var countdownTimer: Timer?
     private var language = FanitoLocalization.currentLanguage
 
     init(fanController: FanController) {
@@ -56,8 +57,9 @@ final class FanControlSection: NSView {
     func refresh(active: Bool) {
         let fans = controller.fans
         // 缺读数时仍保留交还入口和错误原因。
-        isHidden = fans.isEmpty && !controller.isControlling && controller.lastError == nil
+        isHidden = fans.isEmpty && controller.phase == .released && controller.controlWarning == nil
         guard active && !isHidden else {
+            stopCountdown()
             for row in readouts {
                 row.blades.update(rpm: 0, active: false)
                 row.slider.cancelDrag()
@@ -103,10 +105,10 @@ final class FanControlSection: NSView {
             FanitoMotion.setManualControls([sync], visible: showSync, animated: animate)
         }
         let height = FanReadoutCard.height
-        let values = fans.enumerated().map { offset, fan -> Double? in
-            if controller.isControlling, controller.targetRPMs.indices.contains(offset),
-               let target = controller.targetRPMs[offset] { return target }
-            return fan.targetRPM
+        let confirmed = controller.phase == .controlled && controller.activeMode == controller.mode
+        let values = fans.map { fan -> Double? in
+            if confirmed { return controller.confirmedTargets[fan.index].map(Double.init) }
+            return controller.phase == .released ? fan.targetRPM : nil
         }
         for (offset, fan) in fans.enumerated() {
             let mirrored = offset % 2 == 1
@@ -115,11 +117,13 @@ final class FanControlSection: NSView {
                                width: cellWidth, height: height)
             // 采样刷新时两侧继续显示正在拖动的目标，实测读数照常更新。
             var percent = manual ? controller.manualPercent(forFan: fan.index) : nil
-            if manual, let dragging, controller.syncManualFans || dragging.tag == fan.index {
+            let previewing = dragging != nil && (controller.syncManualFans || dragging?.tag == fan.index)
+            if manual, let dragging, previewing {
                 percent = dragging.doubleValue
             }
             row.update(fan: fan, count: fans.count, target: values[offset], mirrored: mirrored,
-                       active: active, manualPercent: percent, animateModeChange: animate)
+                       active: active, manualPercent: percent, animateModeChange: animate,
+                       pending: manual && (!confirmed || previewing))
         }
         missing.isHidden = !fans.isEmpty
         if fans.isEmpty {
@@ -151,11 +155,13 @@ final class FanControlSection: NSView {
             case .ready, .checking: break
             }
         }
-        if relocalize || error?.message != controller.lastError {
+        let persistent = controller.phase == .recoveryRequired || controller.phase == .unknown
+        if relocalize || error?.message != controller.controlWarning || (error?.persistent ?? false) != persistent {
             error = nil
-            if let message = controller.lastError {
-                error = FanErrorCard(message: message) { [weak controller] in
-                    guard let controller, controller.lastError == message else { return }
+            if let message = controller.controlWarning {
+                error = FanErrorCard(message: message, persistent: persistent) { [weak controller] in
+                    guard let controller, controller.lastError == message,
+                          controller.phase != .recoveryRequired, controller.phase != .unknown else { return }
                     controller.dismissError()
                 }
             }
@@ -198,36 +204,73 @@ final class FanControlSection: NSView {
         else { controller.setManualPercent(value, forFan: slider.tag) }
     }
 
+    static func countdown(_ seconds: TimeInterval) -> String {
+        let remaining = max(0, ceil(seconds))
+        return Duration.seconds(remaining).formatted(
+            .time(pattern: remaining >= 3600 ? .hourMinuteSecond : .minuteSecond)
+                .locale(FanitoLocalization.currentLanguage.locale)
+        )
+    }
+
+    private func stopCountdown() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+    }
+
+    private func startCountdown() {
+        guard countdownTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.controller.phase == .controlled, self.controller.activeMode == .manual,
+                      let remaining = self.controller.manualRemaining else {
+                    timer.invalidate()
+                    self?.countdownTimer = nil
+                    return
+                }
+                self.targets.stringValue = Self.countdown(remaining)
+            }
+        }
+        timer.tolerance = 0.1
+        countdownTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     /// 区分用户选择的模式和硬件已确认的模式。交还、等待授权或写入失败时不误报。
     private func updateInfo(at top: CGFloat, values: [Double?]) -> CGFloat {
-        let applying = controller.isApplying
+        let phase = controller.phase
+        let applying = phase == .applying || phase == .releasing
         var text = ""
         var trailing = ""
         var highlight: String?
-        switch controller.mode {
-        case .automatic:
-            if !applying {
-                text = FanitoLocalization.string(controller.isControlling
-                    ? "Not handed back yet; Fanito is still controlling the fans"
-                    : "macOS adjusts on its own; fans may stop when it is cool")
-            }
-        case .preset(let id):
-            if controller.activeMode == controller.mode || applying {
-                let source = controller.curve(for: id).sensor.title
-                let temperature = controller.controlTemperature.map { PanelFormat.degrees($0, unit: .current, showUnit: true) } ?? "—"
-                text = FanitoLocalization.format("Adjusting by %@ at %@", source, temperature)
+        let remaining = phase == .controlled && controller.mode == .manual && controller.activeMode == .manual
+            ? controller.manualRemaining : nil
+        if remaining == nil { stopCountdown() }
+        switch (phase, controller.mode) {
+        case (.released, .automatic):
+            text = FanitoLocalization.string("macOS adjusts on its own; fans may stop when it is cool")
+        case (.controlled, .preset(let id)) where controller.activeMode == .preset(id):
+            if let curve = controller.curve(for: id), let celsius = controller.controlTemperature {
+                let temperature = PanelFormat.degrees(celsius, unit: .current, showUnit: true)
+                text = FanitoLocalization.format("Adjusting by %@ at %@", curve.sensor.title, temperature)
                 highlight = temperature
-                let rpms = values.compactMap { $0.map(PanelFormat.rpm) }
-                if !rpms.isEmpty && rpms.count == values.count {
-                    trailing = FanitoLocalization.format("Target %@", rpms.joined(separator: " · "))
-                }
-            } else {
-                text = FanitoLocalization.string("Not applied yet")
             }
-        case .manual: break
+            let rpms = values.compactMap { $0.map(PanelFormat.rpm) }
+            if !rpms.isEmpty && rpms.count == values.count {
+                trailing = FanitoLocalization.format("Confirmed %@", rpms.joined(separator: " · "))
+            }
+        case (.controlled, .manual) where controller.activeMode == .manual:
+            if let remaining {
+                text = FanitoLocalization.string("Time until handback")
+                trailing = Self.countdown(remaining)
+                startCountdown()
+            }
+        case (.recoveryRequired, _), (.unknown, _), (.releasing, _): break
+        case (_, .manual): text = FanitoLocalization.string("Target, not applied yet")
+        case (_, .preset): text = FanitoLocalization.string("Not applied yet")
+        default: break
         }
         if applying {
-            trailing = FanitoLocalization.string(controller.mode == .automatic ? "Handing back to macOS…" : "Applying…")
+            trailing = FanitoLocalization.string(phase == .releasing ? "Handing back to macOS…" : "Applying…")
             spinner.startAnimation(nil)
         } else {
             spinner.stopAnimation(nil)
@@ -237,7 +280,8 @@ final class FanControlSection: NSView {
         guard !text.isEmpty || !trailing.isEmpty else { return top }
         targets.stringValue = trailing
         targets.sizeToFit()
-        let rightWidth = trailing.isEmpty ? 0 : min(bounds.width - 30, targets.frame.width)
+        let rightWidth = trailing.isEmpty ? 0 : min(bounds.width - 30, max(remaining == nil ? 0 : 64, targets.frame.width))
+        targets.alignment = .right
         targets.frame = NSRect(x: bounds.width - 2 - rightWidth, y: top + 8, width: rightWidth, height: 14)
         spinner.frame = NSRect(x: targets.frame.minX - 15, y: top + 9, width: 12, height: 12)
         let line = NSMutableAttributedString(string: text, attributes: [

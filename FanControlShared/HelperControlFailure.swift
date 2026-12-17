@@ -2,8 +2,7 @@ import Foundation
 
 /// 服务写入失败的结构化原因，App 不用解析文案就能判断。
 ///
-/// XPC 回复保持 `(Bool, String?)`，服务把本结构编码在 `marker` 之后的字符串里；
-/// 没有 `marker` 的回复就是普通文本。
+/// 旧服务的交还错误使用带标记的字符串，新回执直接包含此结构。
 nonisolated struct HelperControlFailure: Codable, Equatable, Sendable {
     enum Code: String, Codable, Sendable {
         case smcConnectionFailed = "SMC_CONNECTION_FAILED"
@@ -26,16 +25,20 @@ nonisolated struct HelperControlFailure: Codable, Equatable, Sendable {
     let resultCode: Int32?
     let fanIndex: Int?
     var durationMS: Int?
+    let operation: String?
+    let stage: String?
     /// 服务给出的英文原因，仅用于显示，不上传。
     let message: String
 
     init(code: Code, smcKey: String? = nil, resultCode: Int32? = nil, fanIndex: Int? = nil,
-         durationMS: Int? = nil, message: String) {
+         durationMS: Int? = nil, operation: String? = nil, stage: String? = nil, message: String) {
         self.code = code
         self.smcKey = smcKey.flatMap(Self.validKey)
         self.resultCode = resultCode
         self.fanIndex = fanIndex.flatMap { (0...7).contains($0) ? $0 : nil }
         self.durationMS = durationMS.map { min(max($0, 0), 600_000) }
+        self.operation = operation
+        self.stage = stage
         self.message = message
     }
 
@@ -54,7 +57,8 @@ nonisolated struct HelperControlFailure: Codable, Equatable, Sendable {
         }
         // 解码不会走 init 里的范围限制，这里重新过一遍。
         return Self(code: decoded.code, smcKey: decoded.smcKey, resultCode: decoded.resultCode,
-                    fanIndex: decoded.fanIndex, durationMS: decoded.durationMS, message: decoded.message)
+                    fanIndex: decoded.fanIndex, durationMS: decoded.durationMS, operation: decoded.operation,
+                    stage: decoded.stage, message: decoded.message)
     }
 
     private static func validKey(_ key: String) -> String? {

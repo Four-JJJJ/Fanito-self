@@ -9,6 +9,7 @@ final class FanSettings: SettingsPage {
 
     private struct PageState: Equatable {
         var service: FanController.ServiceState
+        var phase: ControlPhase
         var error: String?
         var presetIDs: [CoolingPresetID]
         var presetTitles: [String]
@@ -32,7 +33,7 @@ final class FanSettings: SettingsPage {
     override func refresh() {
         let presets = fanController.presets
         if !presets.contains(where: { $0.id == editingID }) { editingID = .fallback }
-        let sensor = fanController.curve(for: editingID).sensor
+        guard let sensor = fanController.curve(for: editingID)?.sensor else { return }
         let reading = fanController.temperatureReading
         let sources = FanCurveSensor.selectable(reading: reading, current: sensor).map { source in
             if let reading, !source.hasReading(in: reading) {
@@ -44,7 +45,7 @@ final class FanSettings: SettingsPage {
         let threshold = UserDefaults.standard.double(forKey: PreferenceKey.temperatureAlertThreshold)
         let alertCelsius = alerts && (sensor == .cpu || sensor == .maxChip) ? (threshold == 0 ? 80 : threshold) : nil
         let state = PageState(
-            service: fanController.serviceState, error: fanController.lastError,
+            service: fanController.serviceState, phase: fanController.phase, error: fanController.controlWarning,
             presetIDs: presets.map(\.id), presetTitles: presets.map(\.title), running: fanController.activeMode,
             editing: editingID, sensor: sensor,
             sources: sources.map { $0.1 }, alertCelsius: editor?.isEditingValue == true ? displayed?.alertCelsius : alertCelsius,

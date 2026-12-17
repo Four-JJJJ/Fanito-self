@@ -6,8 +6,7 @@ import IOKit
 /// 两次采样之间各档位的驻留时间按 pmgr 频率表加权平均。档位数和频率表对不上的簇不给数，不猜
 nonisolated final class CPUFrequencyReader {
     private let api: IOReportAPI
-    private let subscription: OpaquePointer
-    private let channels: CFMutableDictionary
+    private let session: IOReportSession
     private let names: Set<String>
     private var previous: CFDictionary?
     /// 每个簇选中的频率表；值为 nil 表示所有候选表都对不上
@@ -21,26 +20,15 @@ nonisolated final class CPUFrequencyReader {
                 .takeRetainedValue(),
               let mutable = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, group)
         else { return nil }
-        var subscribed: Unmanaged<CFMutableDictionary>?
-        guard let subscription = api.createSubscription(nil, mutable, &subscribed, 0, nil),
-              let channels = subscribed?.takeRetainedValue()
-        else { return nil }
+        guard let session = IOReportSession(create: { api.createSubscription(nil, mutable, &$0, 0, nil) }) else { return nil }
         self.api = api
-        self.subscription = subscription
-        self.channels = channels
+        self.session = session
         self.names = names
-    }
-
-    /// 面板关上后丢掉旧样本，下次打开不拿一大段关着的时间来平均；频率表下次打开重新读，读失败过也能恢复
-    func reset() {
-        previous = nil
-        lastValues = [:]
-        tables = [:]
     }
 
     /// 第一次调用只记样本，返回 nil；之后返回上次调用以来的平均频率
     func read() -> CPUFrequency? {
-        guard let current = api.createSamples(subscription, channels, nil)?.takeRetainedValue() else { return nil }
+        guard let current = api.createSamples(session.subscription, session.channels, nil)?.takeRetainedValue() else { return nil }
         defer { previous = current }
         guard let previous,
               let delta = api.createDelta(previous, current, nil)?.takeRetainedValue(),
@@ -113,7 +101,7 @@ nonisolated final class CPUFrequencyReader {
         return raw.map { Double($0) / divisor }
     }
 
-    /// 簇名首字母对应的候选表：M1–M4 的 E、P 簇是 1、5 号表；M5 起的表号取自 Stats、mactop 的源码，本机未实测
+    /// M1–M4 的 E、P 簇是 1、5 号表，M5 起的候选表号未经真机核实。
     static func tableCandidates(for cluster: String) -> [String] {
         switch cluster.first {
         case "E": ["voltage-states1-sram", "voltage-states9-sram"]
@@ -145,13 +133,28 @@ nonisolated final class CPUFrequencyReader {
     }
 }
 
+nonisolated final class IOReportSession {
+    let subscription: CFTypeRef
+    let channels: CFMutableDictionary
+
+    init?(create: (inout Unmanaged<CFMutableDictionary>?) -> Unmanaged<CFTypeRef>?) {
+        // 两个 Create 输出独立转交 ARC，避免一边失败时短路漏掉另一边。
+        var output: Unmanaged<CFMutableDictionary>?
+        let subscription = create(&output)?.takeRetainedValue()
+        let channels = output?.takeRetainedValue()
+        guard let subscription, let channels else { return nil }
+        self.subscription = subscription
+        self.channels = channels
+    }
+}
+
 /// IOReport 在系统的动态库缓存里，按名字取函数；任一个缺失就整体不可用
 nonisolated private struct IOReportAPI {
     typealias CopyChannels = @convention(c) (CFString?, CFString?, UInt64, UInt64, UInt64) -> Unmanaged<CFDictionary>?
     typealias CreateSubscription = @convention(c) (
         UnsafeMutableRawPointer?, CFMutableDictionary, UnsafeMutablePointer<Unmanaged<CFMutableDictionary>?>, UInt64, CFTypeRef?
-    ) -> OpaquePointer?
-    typealias CreateSamples = @convention(c) (OpaquePointer, CFMutableDictionary, CFTypeRef?) -> Unmanaged<CFDictionary>?
+    ) -> Unmanaged<CFTypeRef>?
+    typealias CreateSamples = @convention(c) (CFTypeRef, CFMutableDictionary, CFTypeRef?) -> Unmanaged<CFDictionary>?
     typealias CreateDelta = @convention(c) (CFDictionary, CFDictionary, CFTypeRef?) -> Unmanaged<CFDictionary>?
     typealias ChannelName = @convention(c) (CFDictionary) -> Unmanaged<CFString>?
     typealias StateCount = @convention(c) (CFDictionary) -> Int32
@@ -180,7 +183,10 @@ nonisolated private struct IOReportAPI {
               let stateCount = load("IOReportStateGetCount", as: StateCount.self),
               let stateName = load("IOReportStateGetNameForIndex", as: StateName.self),
               let stateResidency = load("IOReportStateGetResidency", as: StateResidency.self)
-        else { return nil }
+        else {
+            dlclose(handle)
+            return nil
+        }
         return IOReportAPI(
             copyChannels: copyChannels, createSubscription: createSubscription, createSamples: createSamples,
             createDelta: createDelta, channelName: channelName, stateCount: stateCount,

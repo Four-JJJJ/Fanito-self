@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "remoteUpdates": false,
+  "minimumOS": 15,
+  "startupGrace": 15,
+  "hotspotLimit": 105,
+  "modePaths": ["F#md", "F#Md", "FS! "],
+  "fanKeys": {
+    "FNum": {"semantic":"fanCount", "formats":{"ui8":1}, "aggregation":"none", "control":true},
+    "F#Ac": {"semantic":"actualRPM", "formats":{"flt":4,"fpe2":2}, "aggregation":"none", "control":true},
+    "F#Mn": {"semantic":"minimumRPM", "formats":{"flt":4,"fpe2":2}, "aggregation":"none", "control":true},
+    "F#Mx": {"semantic":"maximumRPM", "formats":{"flt":4,"fpe2":2}, "aggregation":"none", "control":true},
+    "F#Tg": {"semantic":"targetRPM", "formats":{"flt":4,"fpe2":2}, "aggregation":"none", "control":true},
+    "F#md": {"semantic":"mode", "formats":{"ui8":1}, "aggregation":"none", "control":true},
+    "F#Md": {"semantic":"mode", "formats":{"ui8":1}, "aggregation":"none", "control":true},
+    "FS! ": {"semantic":"forceMask", "formats":{"ui8":1,"ui16":2,"ui32":4}, "aggregation":"none", "control":true},
+    "Ftst": {"semantic":"unlock", "formats":{"ui8":1,"flag":1}, "aggregation":"none", "control":true}
+  },
+  "temperatures": {
+    "semantic": {"cpuKeys":"coreCelsius", "packageKeys":"packageCelsius", "gpuKeys":"gpuCelsius", "ssdKeys":"internalStorageCelsius"},
+    "formats": {"flt":4, "sp78":2},
+    "aggregation": ["average", "hottest"],
+    "control": true,
+    "hotspotAggregation": "hottest",
+    "unknownCPU": {"source":"PMU tdie", "quality":"estimated", "control":"requiresThermalPressure"},
+    "unknownGPU": {"prefix":"Tg", "quality":"displayOnly", "control":false}
+  },
+  "profiles": [
+    {
+      "brands": ["Apple M1", "Apple M1 Pro", "Apple M1 Max", "Apple M1 Ultra"],
+      "evidence": "inferred",
+      "cpuKeys": ["Tp09","Tp0T","Tp01","Tp05","Tp0D","Tp0H","Tp0L","Tp0P","Tp0X","Tp0b"],
+      "gpuKeys": ["Tg05","Tg0D","Tg0L","Tg0T"]
+    },
+    {
+      "brands": ["Apple M2", "Apple M2 Pro", "Apple M2 Max", "Apple M2 Ultra"],
+      "evidence": "inferred",
+      "cpuKeys": ["Tp1h","Tp1t","Tp1p","Tp1l","Tp01","Tp05","Tp09","Tp0D","Tp0X","Tp0b","Tp0f","Tp0j"],
+      "gpuKeys": ["Tg0f","Tg0j"]
+    },
+    {
+      "brands": ["Apple M3", "Apple M3 Pro", "Apple M3 Max", "Apple M3 Ultra"],
+      "evidence": "inferred",
+      "cpuKeys": ["Te05","Te0L","Te0P","Te0S","Tf04","Tf09","Tf0A","Tf0B","Tf0D","Tf0E","Tf44","Tf49","Tf4A","Tf4B","Tf4D","Tf4E"],
+      "gpuKeys": ["Tf14","Tf18","Tf19","Tf1A","Tf24","Tf28","Tf29","Tf2A"],
+      "verified": [
+        {
+          "brand": "Apple M3 Max", "model": "Mac15,9", "minimumOS": 27, "maximumOS": 27,
+          "fixture": "Mac15,9.json", "formats": {"flt":4}, "startupGrace": 15,
+          "evidence": "singleFrame", "observedOS": "27.2.1", "observedMode": "F#Md",
+          "hotspotKeys": ["Te05","Te0L","Te0P","Te0S","Tf04","Tf09","Tf0A","Tf0B","Tf0D","Tf0E",
+                          "Tf44","Tf49","Tf4A","Tf4B","Tf4D","Tf4E","Tf14","Tf18","Tf19","Tf1A","Tf24","Tf28","Tf29","Tf2A"]
+        }
+      ]
+    },
+    {
+      "brands": ["Apple M4"],
+      "evidence": "inferred",
+      "cpuKeys": ["Te05","Te0S","Te09","Te0H","Tp01","Tp05","Tp09","Tp0D","Tp0V","Tp0Y","Tp0b","Tp0e"],
+      "gpuKeys": ["Tg0K","Tg0L","Tg0d","Tg0e","Tg0j","Tg0k","Tg0G","Tg0H"]
+    },
+    {
+      "brands": ["Apple M4 Pro", "Apple M4 Max", "Apple M4 Ultra"],
+      "evidence": "inferred",
+      "cpuKeys": ["Te05","Te0S","Te09","Te0H","Tp01","Tp05","Tp09","Tp0D","Tp0V","Tp0Y","Tp0b","Tp0e"],
+      "gpuKeys": ["Tg0K","Tg0L","Tg0d","Tg0e","Tg0j","Tg0k","Tg1U","Tg1k"]
+    },
+    {
+      "brands": ["Apple M5"],
+      "evidence": "inferred",
+      "cpuKeys": ["Tp00","Tp04","Tp0C","Tp0G","Tp0X","Tp0a","Tp0y","Tp12","Tp16","Tp1E"],
+      "gpuKeys": ["Tg0U","Tg0X","Tg0d","Tg0g","Tg0j","Tg1Y","Tg1c","Tg1g"]
+    },
+    {
+      "brands": ["Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"],
+      "evidence": "inferred",
+      "cpuKeys": ["Tp00","Tp04","Tp08","Tp0C","Tp0G","Tp0K","Tp0O","Tp0R","Tp0U","Tp0X","Tp0a","Tp0d","Tp0g","Tp0j","Tp0m","Tp0p","Tp0u","Tp0y"],
+      "gpuKeys": ["Tg0U","Tg0X","Tg0d","Tg0g","Tg0j","Tg1Y","Tg1c","Tg1g"]
+    },
+    {
+      "brands": ["Apple M6", "Apple M6 Pro", "Apple M6 Max", "Apple M6 Ultra"],
+      "evidence": "inferred",
+      "cpuKeys": ["Tp0j","Tp0g","Tp09","Tp07","Tp0m","Tp0L","Tp0I","Tp0d","Tp0E","Tp0G","Tp0b","Tp05","Te07","Te08","Te09","Te0c","Te0h","Te0i"],
+      "gpuKeys": ["Tg1e","Tg0d","Tg0c","Tg0b","Tg1c","Tg1d","Tg07","Tg1f","Tg09","Tg0a","Tg1g","Tg1h"]
+    },
+    {
+      "brands": ["Apple A18 Pro"],
+      "evidence": "inferred",
+      "cpuKeys": ["Te05","Te0S","Tp05","Tp0D"],
+      "gpuKeys": ["Tg05","Tg0D","Tg0L","Tg0e"]
+    },
+    {
+      "brands": ["Intel"],
+      "evidence": "inferred",
+      "cpuKeys": ["TC0C","TC1C","TC2C","TC3C","TC4C","TC5C","TC6C","TC7C","TC8C","TC9C"],
+      "packageKeys": ["TC0D","TC0E","TC0F","TC0H","TC0P","TCAD"],
+      "gpuKeys": ["TCGC","TG0D","TGDD","TG0H","TG0P"],
+      "ssdKeys": ["TH0A","TH0B","TH0C","TH0P","TH0V","TH1A","TH1B","TH1C","TH1P","TH1V",
+                  "TH2A","TH2B","TH2C","TH2P","TH2V","TH3A","TH3B","TH3C","TH3P","TH3V",
+                  "TH4A","TH4B","TH4C","TH4P","TH4V","TH5A","TH5B","TH5C","TH5P","TH5V",
+                  "TH6A","TH6B","TH6C","TH6P","TH6V","TH7A","TH7B","TH7C","TH7P","TH7V",
+                  "TH8A","TH8B","TH8C","TH8P","TH8V","TH9A","TH9B","TH9C","TH9P","TH9V"]
+    }
+  ]
+}

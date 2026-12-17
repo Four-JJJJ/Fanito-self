@@ -5,7 +5,7 @@ final class AlertSettings: SettingsPage {
     private var notificationError: String?
     private var requestingPermission = false
     /// 系统设置里关掉了 Fanito 的通知权限
-    private var systemDenied = false
+    private var systemDenied: Bool { authorization == .denied }
     private struct LayoutState: Equatable {
         let enabled: Bool
         let denied: Bool
@@ -45,14 +45,23 @@ final class AlertSettings: SettingsPage {
         Task { @MainActor [weak self] in
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             let status = settings.authorizationStatus
-            let denied = status == .denied
-            guard let self, status != self.authorization || denied != self.systemDenied else { return }
+            guard let self, status != self.authorization else { return }
             self.authorization = status
-            self.systemDenied = denied
             // 权限已经放行时，之前「没有授权」的错误提示就失效了
             if status != .denied, status != .notDetermined { self.notificationError = nil }
             self.refresh()
         }
+    }
+
+    static func permissionGuidance(for authorization: UNAuthorizationStatus?) -> FanitoSideRow? {
+        guard authorization == .denied else { return nil }
+        let title = FanitoLocalization.string("Open Notification Settings")
+        let button = FanitoFlatButton(title) {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return FanitoSideRow(FanitoLocalization.string("Notifications are turned off in System Settings"), control: button)
     }
 
     override func refresh() {
@@ -67,8 +76,8 @@ final class AlertSettings: SettingsPage {
 
         // 与提醒服务保持一致，磁盘使用率只看启动卷。
         let snapshot = monitor.snapshot
-        cpu.update(now: snapshot.cpu.total, enabled: enabled)
-        memory.update(now: snapshot.memory.usedPercent, enabled: enabled)
+        cpu.update(now: snapshot.cpu.isAvailable ? snapshot.cpu.total : nil, enabled: enabled)
+        memory.update(now: snapshot.memory.totalBytes > 0 ? snapshot.memory.usedPercent : nil, enabled: enabled)
         temperature.update(now: snapshot.power.cpuTemperatureCelsius, enabled: enabled, temperatureUnit: .current)
         disk.update(now: snapshot.volumes.first { $0.mountPath == "/" }?.usedPercent, enabled: enabled)
 
@@ -85,16 +94,7 @@ final class AlertSettings: SettingsPage {
             return
         }
         var rows: [NSView] = []
-        if systemDenied {
-            rows.append(FanitoSideRow(
-                FanitoLocalization.string("Notifications are turned off in System Settings"),
-                control: FanitoFlatButton(FanitoLocalization.string("Open Notification Settings")) {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-            ))
-        }
+        if let guidance = Self.permissionGuidance(for: authorization) { rows.append(guidance) }
         let notifications = FanitoFormSection(
             title: FanitoLocalization.string("Notifications"),
             rows: rows + [
@@ -113,7 +113,8 @@ final class AlertSettings: SettingsPage {
         )
         let thresholds = SettingsGrid(
             title: FanitoLocalization.string("Thresholds"), cells: [cpu, memory, temperature, disk],
-            footer: nil, enabled: enabled
+            footer: FanitoLocalization.string("Memory alerts use the percentage of RAM in use, independent of memory pressure."),
+            enabled: enabled
         )
         self.notifications = notifications
         self.thresholds = thresholds
@@ -132,7 +133,7 @@ final class AlertSettings: SettingsPage {
             do {
                 let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
                 UserDefaults.standard.set(granted, forKey: PreferenceKey.notificationAlerts)
-                self?.notificationError = granted ? nil : "Notification permission was not granted."
+                if !granted { self?.authorization = .denied }
             } catch {
                 UserDefaults.standard.set(false, forKey: PreferenceKey.notificationAlerts)
                 self?.notificationError = error.localizedDescription
@@ -197,21 +198,18 @@ private final class ThresholdCell: NSView {
             // 保持每档 5°C 的实际温差。
             increment = temperatureUnit.display(5) - temperatureUnit.display(0)
         }
-        let stored = UserDefaults.standard.double(forKey: key)
-        let next = stored == 0 ? initial : stored
+        let next = AlertMonitor.threshold(in: .standard, key: key, fallback: initial)
         displayed = min(max(temperatureUnit?.display(next) ?? next, limits.lowerBound), limits.upperBound)
         stepper.isEnabled = enabled
         let unit = temperatureUnit?.symbol ?? "%"
-        let text = "\(Int(displayed.rounded()))\(unit)"
+        let text = (AlertMonitor.digits(next, temperatureUnit: temperatureUnit) ?? "—") + unit
         if value.stringValue != text {
             value.setNumericText(text, fit: false)
             stepper.setAccessibilityValue(text)
         }
 
-        // 89.8% 还没到 90% 的阈值，不能四舍五入。
-        let nowText = FanitoLocalization.format("Now %@", now.map {
-            "\(Int((temperatureUnit?.display($0) ?? $0).rounded(.down)))\(unit)"
-        } ?? "—")
+        let digits = now.flatMap { AlertMonitor.digits($0, temperatureUnit: temperatureUnit) }
+        let nowText = FanitoLocalization.format("Now %@", digits.map { $0 + unit } ?? "—")
         let detail = hint.map { FanitoLocalization.string($0) + " · " + nowText } ?? nowText
         if reading.stringValue != detail { reading.stringValue = detail }
     }

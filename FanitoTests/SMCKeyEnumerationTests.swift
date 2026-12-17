@@ -9,6 +9,19 @@ final class SMCKeyEnumerationTests: XCTestCase {
         let bytes: [UInt8]
     }
 
+    func testNVMeUnknownLocationNeverBecomesInternalOrExternal() {
+        XCTAssertEqual(FanitoNVMeLocation("Internal"), 1)
+        XCTAssertEqual(FanitoNVMeLocation("External"), 2)
+        XCTAssertEqual(FanitoNVMeLocation(nil), 0)
+        XCTAssertEqual(FanitoNVMeLocation("Unknown"), 0)
+    }
+
+    func testHIDPreservesValidHotspotAlongsideCoolerValues() {
+        let samples = [Double.nan, 9.99, 10, 20.5, 95, 120, 120.1, .infinity]
+        let values = FanitoHIDValidTemperatures(samples.count) { samples[$0] }
+        XCTAssertEqual(values.map(\.doubleValue), [10, 20.5, 95, 120])
+    }
+
     /// 假 SMC：#KEY 给总数，命令 8 按序号返回键名，命令 9/5 返回类型和字节；记录收到的命令确认全程只读。
     private final class FakeSMC {
         let keys: [FakeKey]
@@ -55,6 +68,78 @@ final class SMCKeyEnumerationTests: XCTestCase {
         }
     }
 
+    func testFpe2QuarterRPMMatchesDriver() throws {
+        let smc = FakeSMC(keys: [FakeKey(name: "F0Tg", type: "fpe2", bytes: [0x12, 0xc3])])
+        let reader = smc.reader()
+        XCTAssertEqual(reader.value(for: "F0Tg"), 1200.75)
+        XCTAssertEqual(try XCTUnwrap(reader.enumerateKeys { _ in true }).keys.first?.value, 1200.75)
+    }
+
+    func testInvalidPayloadDoesNotBecomeANumber() throws {
+        for (type, bytes) in [
+            ("flt ", [UInt8(0), 0, 0xc0, 0x7f]), ("flt ", [0, 0, 0x80, 0xff]),
+            ("flt ", [0, 0, 0x80, 0x7f]), ("flt ", [0, 0, 0]), ("flt ", [0, 0, 0, 0, 0]),
+            ("fpe2", [0x12, 0xc3, 0]), ("sp78", [0x1e, 0x80, 0]), ("fp88", [1, 1, 1]),
+            ("ui8 ", [1, 1]), ("ui16", [1, 1, 1]), ("ui32", [1, 1, 1, 1, 1]),
+            ("ioft", [1, 1, 1, 1, 1, 1, 1, 1, 1])
+        ] as [(String, [UInt8])] {
+            let reader = FakeSMC(keys: [FakeKey(name: "Test", type: type, bytes: bytes)]).reader()
+            XCTAssertNil(reader.value(for: "Test"), type)
+            let key = try XCTUnwrap(reader.enumerateKeys { _ in true }?.keys.first)
+            XCTAssertNil(key.value, type)
+            XCTAssertEqual(key.bytes, bytes)
+        }
+    }
+
+    func testShortKernelOutputCannotBeReadAsZeroOrMissing() {
+        for command in [UInt8(9), 5] {
+            let reader = SMCSensorReader(probes: .init(
+                uptime: { 0 }, open: { 1 }, close: { _ in },
+                call: { _, input, output in
+                    output.keyInfo.dataSize = 1
+                    output.keyInfo.dataType = SMCSensorReader.fourCharacterCode("ui8 ")!
+                    if input.data8 == 9 && command == 9 { output.result = 0x84 }
+                    return kIOReturnSuccess
+                },
+                outputSize: { $0.data8 == command ? 1 : MemoryLayout<SMCSensorReader.KeyData>.stride }
+            ))
+            let reading = reader.reading(forKeyCode: SMCSensorReader.fourCharacterCode("Ftst")!)
+            XCTAssertEqual(reading.capability, command == 9 ? .unknown : .present)
+            XCTAssertNil(reading.value)
+            guard case .readError = reader.probe(key: "Ftst") else { return XCTFail("短包不能确认键缺失或清零") }
+        }
+    }
+
+    func testCapabilityAndValueHaveIndependentEvidence() {
+        let ftst = SMCSensorReader.fourCharacterCode("Ftst")!
+        let reader = FakeSMC(keys: [FakeKey(name: "Ftst", type: "ui8 ", bytes: [1])]).reader()
+        let wrongType = reader.reading(forKeyCode: ftst) { $0 == "ui16" && $1 == 2 }
+        XCTAssertEqual(wrongType.capability, .present)
+        XCTAssertNil(wrongType.value)
+        XCTAssertEqual(reader.reading(forKeyCode: ftst) { $0 == "ui8 " && $1 == 1 }.value, 1)
+        XCTAssertEqual(FakeSMC(keys: []).reader().reading(forKeyCode: ftst).capability, .absent)
+        let failing = SMCSensorReader(probes: .init(
+            uptime: { 0 }, open: { 1 }, close: { _ in }, call: { _, _, _ in kIOReturnTimeout }
+        ))
+        XCTAssertEqual(failing.reading(forKeyCode: ftst).capability, .unknown)
+    }
+
+    func testFixtureKeepsNonprintingIdentifiersWithoutReadingExcludedValues() throws {
+        let smc = FakeSMC(keys: [
+            FakeKey(name: "0x00514243", type: "0x75693800", bytes: [7]),
+            FakeKey(name: "F0Ac", type: "fpe2", bytes: [0x12, 0xc3])
+        ])
+        let keys = try XCTUnwrap(smc.reader().enumerateKeys(readValue: { $0 == "F0Ac" && $1 == "fpe2" }) { _ in true }).keys
+        XCTAssertEqual(keys.first?.name, "0x00514243")
+        XCTAssertEqual(keys.first?.type, "0x75693800")
+        XCTAssertEqual(keys.first?.bytes, [])
+        XCTAssertEqual(smc.commands.filter { $0 == 5 }.count, 2, "#KEY 和 F0Ac")
+        XCTAssertEqual(SMCSensorReader.decode(bytes: [0x12, 0xc3], type: "0x66706532"), 1200.75)
+        XCTAssertNil(SMCSensorReader.decode(bytes: [0x12], type: "0x66706532"))
+        XCTAssertEqual(SMCSensorReader.decode(bytes: [1], type: "0x75693800"), 1)
+        XCTAssertEqual(SMCSensorReader.decode(bytes: [0, 0, 0x0c, 0x42], type: "0x666C7400"), 35)
+    }
+
     func testEnumeratesAndDecodesOnlyRequestedKeys() throws {
         let smc = FakeSMC(keys: [
             FakeKey(name: "Tp01", type: "flt ", bytes: [0x00, 0x00, 0x0c, 0x42]), // 35
@@ -81,10 +166,10 @@ final class SMCKeyEnumerationTests: XCTestCase {
 
     func testReportLineKeepsRawBytesWhenValueCannotBeDecoded() {
         let lines = DiagnosticsReport.formatKeys([
-            .init(name: "PSTR", type: "xyz?", bytes: [0xde, 0xad], value: nil),
+            .init(name: "PSTR", type: "ui16", bytes: [0xde, 0xad], value: nil),
             .init(name: "Tp01", type: "flt ", bytes: [0, 0, 0x0c, 0x42], value: 35)
         ])
-        XCTAssertEqual(lines[0], "PSTR  xyz?  2B  undecoded  [de ad]")
+        XCTAssertEqual(lines[0], "PSTR  ui16  2B  undecoded  [de ad]")
         XCTAssertEqual(lines[1], "Tp01  flt   4B  35.000  [00 00 0c 42]")
     }
 

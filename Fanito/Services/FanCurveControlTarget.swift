@@ -3,12 +3,12 @@ import Foundation
 /// 预设（曲线）模式下，由曲线和「上一次实际写入的百分比」算出下一个目标。
 /// 滞后和步长限制是为了不让风扇在拐点附近来回抖，都是内部常量，不进界面。
 enum FanCurveControlTarget {
-    /// 曲线评估间隔（秒）。采样可能更密，但每步 ≤ `maximumStepPercent`，所以限定评估节奏。
+    /// 采样中断后最多按一个节拍计算步长。
     nonisolated static let stepInterval: TimeInterval = 2
     /// 下降沿滞后：降速时把温度加上这么多度再查曲线。
     nonisolated static let hysteresisCelsius = 2.0
-    /// 每次评估最多变化的百分点。
-    nonisolated static let maximumStepPercent = 5.0
+    private static let risePerSecond = 10.0
+    private static let fallPerSecond = 2.5
     /// 变化小于这个百分点就不重写 SMC。
     nonisolated static let deadbandPercent = 2.0
     /// 吸收浮点误差，避免刚好一个步长的变化被死区吞掉。
@@ -19,12 +19,15 @@ enum FanCurveControlTarget {
         profile: FanCurveProfile,
         temperature: Double,
         previous: Double?,
-        force: Bool
+        force: Bool,
+        elapsed: TimeInterval = stepInterval,
+        overheating: Bool = false
     ) -> Double {
         let normal = profile.percent(at: temperature)
         guard !force, let previous else { return normal }
+        if overheating && normal > previous { return normal }
 
-        // 要降速时，用「温度 + 滞后」查曲线，且不低于现在的输出，避免刚过拐点就降。
+        // 降温时向上偏移查表，不能因滞后反而升速。
         let hysteresisAdjusted: Double
         if normal < previous, hysteresisCelsius > 0 {
             hysteresisAdjusted = min(profile.percent(at: temperature + hysteresisCelsius), previous)
@@ -32,10 +35,9 @@ enum FanCurveControlTarget {
             hysteresisAdjusted = normal
         }
 
-        let clamped = min(
-            max(hysteresisAdjusted, previous - maximumStepPercent),
-            previous + maximumStepPercent
-        )
+        let seconds = min(max(elapsed, 0), stepInterval)
+        let clamped = min(max(hysteresisAdjusted, previous - fallPerSecond * seconds),
+                          previous + risePerSecond * seconds)
         // 已经在误差范围内就直接取目标，多步下降时不会在到底前留一小截余量。
         if abs(hysteresisAdjusted - clamped) <= roundingTolerance {
             return hysteresisAdjusted
@@ -45,12 +47,16 @@ enum FanCurveControlTarget {
 
     /// 温度保持不变时，从 `previous` 按日常调速一步步走，最后会停下的百分比（滞后、步长和死区都算上）。
     /// 设置里的曲线编辑器用它显示「正在升到 / 降到」。
-    static func settledPercent(profile: FanCurveProfile, temperature: Double, from previous: Double) -> Double {
+    static func settledPercent(
+        profile: FanCurveProfile, temperature: Double, from previous: Double, overheating: Bool = false
+    ) -> Double {
         var current = previous
-        // 每步最多变 5 个百分点，0 到 100 不超过 20 步，多留余量
+        // 最慢的降速从 100 到 0 需要 20 步。
         for _ in 0..<32 {
-            let next = percent(profile: profile, temperature: temperature, previous: current, force: false)
-            guard shouldApply(target: next, previous: current, profile: profile, force: false) else { break }
+            let next = percent(profile: profile, temperature: temperature, previous: current,
+                               force: false, overheating: overheating)
+            guard shouldApply(target: next, previous: current, profile: profile,
+                              force: false, overheating: overheating) else { break }
             current = next
         }
         return current
@@ -61,11 +67,13 @@ enum FanCurveControlTarget {
         target: Double,
         previous: Double?,
         profile: FanCurveProfile,
-        force: Bool
+        force: Bool,
+        overheating: Bool = false
     ) -> Bool {
         if force { return true }
         guard let previous else { return true }
         if target == previous { return false }
+        if overheating && target > previous { return true }
         let lower = profile.points.map(\.percent).min() ?? FanCurveProfile.minimumPercent
         let upper = profile.points.map(\.percent).max() ?? FanCurveProfile.maximumPercent
         let reachesFloor = target <= lower && previous > lower

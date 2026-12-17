@@ -2,7 +2,8 @@ import AppKit
 import XCTest
 @testable import Fanito
 
-private actor ScriptedSampler: SystemSampling {
+private actor ScriptedSampler: SnapshotSampler {
+    private var epoch: UInt64 = 0
     struct Request: Sendable {
         let forced: Bool
         let livePower: Bool
@@ -27,10 +28,33 @@ private actor ScriptedSampler: SystemSampling {
         forceSlowMetrics: Bool, livePower: Bool, controlOnly: Bool, afterWake: Bool, recheckVolume: Bool
     ) async -> SystemSnapshot {
         let index = requests.count
+        if afterWake { epoch += 1 }
+        let stamp = SampleStamp(epoch: epoch, sampleID: UInt64(index + 1),
+                                capturedAt: ProcessInfo.processInfo.systemUptime)
         requests.append(Request(forced: forceSlowMetrics, livePower: livePower, controlOnly: controlOnly,
                                 afterWake: afterWake, recheckVolume: recheckVolume))
         if let gate = gates[index] { await gate.wait() }
-        return samples[min(index, samples.count - 1)]
+        let source = samples[min(index, samples.count - 1)]
+        return await Self.stamped(source, stamp: stamp)
+    }
+
+    @MainActor
+    private static func stamped(_ source: SystemSnapshot, stamp: SampleStamp) -> SystemSnapshot {
+        var snapshot = source
+        snapshot.sampledAt = stamp.capturedAt
+        func reading(_ value: Double?) -> TemperatureReading? {
+            value.flatMap { .single(source: "SMC", name: "T", value: $0, stamp: stamp) }
+        }
+        if snapshot.thermalFrame == nil {
+            snapshot.thermalFrame = ThermalFrame(
+                stamp: stamp, cpu: reading(snapshot.power.cpuTemperatureCelsius),
+                gpu: reading(snapshot.power.gpuTemperatureCelsius),
+                ssd: reading(snapshot.driveHealth.temperatureCelsius),
+                battery: reading(snapshot.power.batteryTemperatureCelsius), pressure: .nominal
+            )
+        }
+        snapshot.thermalPressure = .nominal
+        return snapshot
     }
 }
 
@@ -63,6 +87,9 @@ final class SystemMonitorTests: XCTestCase {
         sample.power.fans = [FanUsage(index: 0, name: "Test", revolutionsPerMinute: 2150,
                                       minimumRPM: 1200, maximumRPM: 5000, isManual: true)]
         sample.power.reportedFanCount = 1
+        sample.power.reportedFanCountIsKnown = true
+        sample.power.forceTestCapability = .absent
+        sample.network.isAvailable = true
         sample.network.downloadBytesPerSecond = 100 + seconds
         sample.diskActivity.writeBytesPerSecond = 200 + seconds
         return sample
@@ -152,7 +179,8 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(heights.last, initial)
     }
 
-    func testManualModeReusesSingleFanBarWithoutExpandingThePanel() async throws {
+    func testManualModeReusesSingleFanSpeedBarWithoutExpandingThePanel() async throws {
+        defaults.set(AutomaticRestoreDuration.never.rawValue, forKey: FanPreferenceKey.automaticRestoreDuration)
         start(ScriptedSampler([sample(0)]))
         let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
         monitor.connect(controller)
@@ -240,7 +268,7 @@ final class SystemMonitorTests: XCTestCase {
     }
 
     func testSlowDisplayStillControlsFansWithoutPublishingExtraHistory() async throws {
-        let sampler = ScriptedSampler([sample(0, cpu: 35), sample(2, cpu: 90)])
+        let sampler = ScriptedSampler([sample(0, cpu: 35), sample(1, cpu: 35), sample(3, cpu: 96)])
         let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
         start(sampler)
         monitor.connect(controller)
@@ -248,10 +276,11 @@ final class SystemMonitorTests: XCTestCase {
         controller.selectPreset(.builtIn(.strong))
         try await waitUntil(timeout: 4) { self.helper.writes.count >= 2 }
         let requests = await sampler.requests
-        XCTAssertEqual(requests.map(\.controlOnly), [false, true])
-        XCTAssertEqual(helper.writes.map { $0[0] }, [1580, 1770])
+        XCTAssertEqual(requests.map(\.controlOnly), [false, true, true])
+        XCTAssertTrue(requests[1].forced)
+        XCTAssertEqual(helper.writes.map { $0[0] }, [1580, 5000])
         XCTAssertEqual(monitor.feed.snapshot.power.cpuTemperatureCelsius, 35)
-        XCTAssertEqual(controller.controlTemperature, 90)
+        XCTAssertEqual(controller.controlTemperature, 96)
         XCTAssertEqual(monitor.recentHistoryDates.count, 1)
     }
 
@@ -273,6 +302,93 @@ final class SystemMonitorTests: XCTestCase {
         let requests = await sampler.requests
         XCTAssertEqual(requests.map(\.forced), [false, true, false, false])
         XCTAssertEqual(requests.map(\.controlOnly), [false, false, true, false])
+    }
+
+    func testPendingPeripheralRefreshCannotDelayControlFrame() async throws {
+        let blocked = Gate()
+        defer { blocked.open() }
+        let sampler = ScriptedSampler([sample(0), sample(2)], gates: [0: blocked])
+        start(sampler)
+        try await waitUntil { await sampler.requests.count == 1 }
+        monitor.refresh(controlOnly: true)
+        try await waitUntil { await sampler.requests.contains(where: \.controlOnly) }
+        XCTAssertTrue(monitor.downloadHistory.isEmpty)
+    }
+
+    func testTimedOutReadPublishesGapAndDoesNotQueueMoreWorkers() async throws {
+        let blocked = Gate()
+        defer { blocked.open() }
+        var recovered = sample(5, cpu: 35)
+        recovered.date = Date().addingTimeInterval(5)
+        let sampler = ScriptedSampler([sample(0, cpu: 99), recovered], gates: [0: blocked])
+        monitor = SystemMonitor(samplingInterval: 5, sampler: sampler, defaults: defaults, historyURL: nil,
+                                alertMonitor: AlertMonitor(defaults: defaults) { _ in XCTFail() },
+                                sampleBudget: .milliseconds(100))
+        try await waitUntil { self.monitor.thermalHistory.last?.failed.contains("cpu") == true }
+        for _ in 0..<100 { monitor.refresh(forceSlowMetrics: true) }
+        let requests = await sampler.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(monitor.snapshot.thermalFrame)
+        XCTAssertFalse(monitor.snapshot.cpu.isAvailable)
+        blocked.open()
+        try await waitUntil { self.monitor.snapshot.power.cpuTemperatureCelsius == 35 }
+        XCTAssertEqual(monitor.thermalRevision, 2, "超时后丢弃迟到的 99°C，只接受合并后的重试")
+        XCTAssertEqual(monitor.networkHistoryAvailable, [false, true])
+    }
+
+    func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
+        defaults.set(false, forKey: PreferenceKey.showTemperature)
+        defaults.set(false, forKey: PreferenceKey.showGPU)
+        defaults.set(MenuBarValue.power.rawValue, forKey: PreferenceKey.menuBarValue)
+        start(ScriptedSampler([sample(0)]))
+        let idle = monitor.samplingDemand
+        XCTAssertTrue(idle.power)
+        XCTAssertFalse(idle.cpu || idle.memory || idle.gpu || idle.network || idle.volume || idle.disk)
+        XCTAssertFalse(idle.chip || idle.ssd)
+        defaults.set(true, forKey: PreferenceKey.notificationAlerts)
+        try await waitUntil { self.monitor.samplingDemand.cpu }
+        let alarms = monitor.samplingDemand
+        XCTAssertTrue(alarms.chip && alarms.memory && alarms.volume)
+        XCTAssertFalse(alarms.disk || alarms.ssd || alarms.network)
+        monitor.setPanelVisible(true)
+        let visible = monitor.samplingDemand
+        XCTAssertTrue(visible.network && visible.disk && visible.fans)
+        XCTAssertFalse(visible.gpu)
+        FanThermalDemand.set(.init(needsLiveChipTemperature: true, needsLiveSSDTemperature: true, needsFanControlState: true))
+        XCTAssertTrue(monitor.samplingDemand.ssd)
+        for interval in [0.3, 2, 5] {
+            let tolerance = SystemMonitor.timerTolerance(for: interval)
+            XCTAssertGreaterThan(tolerance, 0)
+            XCTAssertLessThanOrEqual(tolerance, interval * 0.1)
+        }
+    }
+
+    func testManualWithoutDeadlineStillRequestsFreshSafetyFrames() async throws {
+        defaults.set(AutomaticRestoreDuration.never.rawValue, forKey: FanPreferenceKey.automaticRestoreDuration)
+        let sampler = ScriptedSampler([sample(0), sample(1), sample(2)])
+        let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
+        start(sampler)
+        monitor.connect(controller)
+        try await waitUntil { controller.serviceState == .ready && !controller.fans.isEmpty }
+        controller.selectManual()
+        try await waitUntil(timeout: 4) { await sampler.requests.filter(\.controlOnly).count >= 2 }
+        XCTAssertEqual(monitor.recentHistoryDates.count, 1)
+    }
+
+    func testDriveResultTriggersNewThermalFrameOnlyWhenSelectedForControl() async throws {
+        FanThermalDemand.set(.init(needsLiveChipTemperature: true, needsLiveSSDTemperature: true, needsFanControlState: true))
+        var fresh = sample(0)
+        fresh.driveHealth.temperatureCelsius = 45
+        var next = sample(1)
+        next.didSampleSSD = false
+        let sampler = ScriptedSampler([fresh, next])
+        start(sampler)
+        try await waitUntil { await sampler.requests.count == 2 }
+        let requests = await sampler.requests
+        XCTAssertEqual(requests.map(\.controlOnly), [false, true])
+        XCTAssertFalse(requests[1].forced)
+        XCTAssertEqual(monitor.thermalRevision, 1)
+        XCTAssertEqual(monitor.thermalHistory.first?.ssd, 45)
     }
 
     func testWakeDiscardsInflightReadingAndRequestsFreshData() async throws {
@@ -323,7 +439,7 @@ final class SystemMonitorTests: XCTestCase {
     func testAlertCrossingsRequestOnlyOutstandingRechecks() async throws {
         defaults.set(true, forKey: PreferenceKey.notificationAlerts)
         var high = sample(0, cpu: 95)
-        high.volumes = [VolumeUsage(name: "Root", mountPath: "/", format: nil, totalBytes: 100, availableBytes: 1)]
+        high.volumes = [VolumeUsage(mountPath: "/", format: nil, totalBytes: 100, availableBytes: 1)]
         let sampler = ScriptedSampler([high, sample(2), sample(4)])
         start(sampler)
         try await waitUntil { self.monitor.thermalRevision == 1 }
@@ -351,10 +467,11 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.thermalHistory.count, 1)
         let bucket = try XCTUnwrap(monitor.thermalHistory.last)
         XCTAssertEqual(bucket.cpu, 43)
-        XCTAssertEqual(bucket.gpu, 70)
+        XCTAssertNil(bucket.gpu)
         XCTAssertEqual(bucket.peak, 80)
-        XCTAssertEqual(bucket.fanPercent, 25)
-        XCTAssertEqual(bucket.fanRPM, [2150])
+        XCTAssertNil(bucket.fanPercent)
+        XCTAssertTrue(bucket.fanRPM.isEmpty)
+        XCTAssertTrue(bucket.failed.isSuperset(of: ["gpu", "fan"]))
         monitor.refresh()
         try await waitUntil { self.monitor.thermalRevision == 3 }
         XCTAssertEqual(monitor.downloadHistory, [104, 161])
@@ -364,6 +481,87 @@ final class SystemMonitorTests: XCTestCase {
         monitor.refresh()
         try await waitUntil { self.monitor.thermalRevision == 4 }
         XCTAssertEqual(monitor.thermalHistory.map(\.date), [sample(61).date, sample(3605).date])
+    }
+
+    func testUnobservedChipAndStaleDriveDoNotCreateSamplesOrPeaks() async throws {
+        var cached = sample(5, cpu: 92)
+        cached.didSampleChip = false
+        cached.power.gpuTemperatureCelsius = 87
+        cached.power.batteryTemperatureCelsius = 54
+        cached.driveHealth = DriveHealth(temperatureCelsius: 103, temperatureIsStale: true)
+        var skipped = cached
+        skipped.date = cached.date.addingTimeInterval(5)
+        skipped.driveHealth.temperatureIsStale = false
+        skipped.didSampleSSD = false
+        start(ScriptedSampler([cached, skipped]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        monitor.refresh()
+        try await waitUntil { self.monitor.thermalRevision == 2 }
+        XCTAssertEqual(monitor.thermalHistory.count, 2)
+        XCTAssertEqual(monitor.thermalHistory.map(\.failed), [["ssd"], []])
+        for point in monitor.thermalHistory {
+            XCTAssertNil(point.cpu)
+            XCTAssertNil(point.gpu)
+            XCTAssertNil(point.battery)
+            XCTAssertNil(point.ssd)
+            XCTAssertNil(point.peak)
+        }
+    }
+
+    func testFailedMeasurementClearsEarlierPointInSameBucketButNotRealPeak() async throws {
+        var first = sample(0, cpu: 90)
+        first.driveHealth.temperatureCelsius = 42
+        var failed = sample(1, cpu: nil)
+        failed.driveHealth = DriveHealth(temperatureCelsius: 42, temperatureIsStale: true)
+        start(ScriptedSampler([first, failed]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        monitor.refresh()
+        try await waitUntil { self.monitor.thermalRevision == 2 }
+        let bucket = try XCTUnwrap(monitor.thermalHistory.last)
+        XCTAssertNil(bucket.cpu)
+        XCTAssertNil(bucket.ssd)
+        XCTAssertEqual(bucket.peak, 90)
+    }
+
+    func testCachedSourceStampCannotEnterNewThermalBucket() async throws {
+        let stamp = SampleStamp(epoch: 1, sampleID: 2, capturedAt: 103)
+        let previous = SampleStamp(epoch: 1, sampleID: 1, capturedAt: 100)
+        var mixed = sample(5, cpu: 85)
+        mixed.power.batteryTemperatureCelsius = 42
+        mixed.driveHealth.temperatureCelsius = 65
+        mixed.thermalFrame = ThermalFrame(
+            stamp: stamp,
+            cpu: .single(source: "SMC", name: "CPU", value: 85, stamp: previous),
+            ssd: .single(source: "SMART", name: "SSD", value: 65, stamp: stamp, quality: .stale)
+        )
+        start(ScriptedSampler([mixed]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        let point = try XCTUnwrap(monitor.thermalHistory.last)
+        XCTAssertNil(point.cpu)
+        XCTAssertNil(point.battery)
+        XCTAssertNil(point.ssd)
+        XCTAssertNil(point.peak)
+    }
+
+    func testUnversionedThermalHistoryIsDiscarded() throws {
+        let old = SystemMonitor.ThermalSample(date: Date(), cpu: 97, fanRPM: [])
+        try JSONEncoder().encode([old]).write(to: historyURL)
+        start(ScriptedSampler([sample(0)]))
+        XCTAssertTrue(monitor.thermalHistory.isEmpty)
+    }
+
+    func testFailedSaveLeavesSameRevisionDirtyForRetry() async throws {
+        let directory = historyURL!
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory)
+        historyURL = directory.appendingPathComponent("history.json")
+        start(ScriptedSampler([sample(0)]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL.path))
+        try FileManager.default.removeItem(at: directory)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: historyURL.path))
     }
 
     func testHistoryOnDiskContainsLastBucketAndRetainsPeakAcrossRestart() async throws {
@@ -395,11 +593,21 @@ final class SystemMonitorTests: XCTestCase {
         var now = 100.0
         var timeoutCount = 0
         var waitingForExtension = false
+        func observed(_ id: UInt64, epoch: UInt64) -> SystemSnapshot {
+            var reading = sample(Double(id))
+            let stamp = SampleStamp(epoch: epoch, sampleID: id, capturedAt: now)
+            reading.sampledAt = now
+            reading.thermalFrame = ThermalFrame(
+                stamp: stamp, cpu: .single(source: "SMC", name: "CPU", value: 45, stamp: stamp), pressure: .nominal
+            )
+            reading.thermalPressure = .nominal
+            return reading
+        }
         let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults,
                                        clock: { now }, sleep: { delay in
             switch delay {
             case 2: await wakeDelay.wait()
-            case 30:
+            case 30, 28:
                 timeoutCount += 1
                 await (timeoutCount == 1 ? oldDeadline : newDeadline).wait()
             case 20:
@@ -409,23 +617,38 @@ final class SystemMonitorTests: XCTestCase {
             }
         })
         try await waitUntil { controller.serviceState == .ready }
-        controller.update(with: sample(0))
+        controller.update(with: observed(1, epoch: 0))
         controller.selectPreset(.builtIn(.balanced))
+        controller.update(with: observed(2, epoch: 0))
         try await waitUntil { timeoutCount == 1 && !controller.isApplying }
         controller.handlePowerEvent(.willSleep)
         controller.handlePowerEvent(.didWake(.full))
-        controller.update(with: sample(1))
+        controller.update(with: observed(3, epoch: 1))
         now += 2
         wakeDelay.open()
         oldDeadline.open()
         try await waitUntil { self.helper.writes.count == 2 && timeoutCount == 2 && !controller.isApplying }
-        now += 18
-        controller.update(with: sample(20))
-        now += 10
+        // 只补热压力维持 10 秒安全租约，芯片温度仍按各自的 30 秒期限交还。
+        func tick(_ time: TimeInterval, withTemperature: Bool = false) async throws {
+            now = time
+            var reading = observed(UInt64(time), epoch: 1)
+            if !withTemperature {
+                reading.thermalFrame?.cpu = nil
+                reading.power.cpuTemperatureCelsius = nil
+            }
+            let count = helper.renewals.count
+            controller.update(with: reading)
+            try await waitUntil { self.helper.renewals.count == count + 1 }
+        }
+        for time in [105.0, 110, 115] { try await tick(time) }
+        try await tick(120, withTemperature: true)
+        try await tick(125)
+        try await tick(130)
         newDeadline.open()
         try await waitUntil { waitingForExtension }
         XCTAssertEqual(helper.restores, 0)
-        now += 20
+        for time in [135.0, 140, 145] { try await tick(time) }
+        now = 150
         extensionDelay.open()
         try await waitUntil { self.helper.restores == 1 && !controller.isApplying }
         XCTAssertEqual(controller.activeMode, .automatic)
@@ -436,7 +659,8 @@ final class SystemMonitorTests: XCTestCase {
         let now = Date()
         let saved = [SystemMonitor.ThermalSample(date: now.addingTimeInterval(-3700), cpu: 98, fanRPM: []),
                      SystemMonitor.ThermalSample(date: now.addingTimeInterval(-90), cpu: 42, fanRPM: [1600])]
-        try JSONEncoder().encode(saved).write(to: historyURL)
+        let archive = SystemMonitor.ThermalArchive(version: 1, revision: 1, samples: saved)
+        try JSONEncoder().encode(archive).write(to: historyURL)
         var next = sample(0)
         next.date = now
         let sampler = ScriptedSampler([next])
@@ -454,7 +678,8 @@ final class SystemMonitorTests: XCTestCase {
         let saved = [SystemMonitor.ThermalSample(date: now.addingTimeInterval(-10), cpu: 2, fanRPM: []),
                      SystemMonitor.ThermalSample(date: now.addingTimeInterval(7200), cpu: 99, fanRPM: []),
                      SystemMonitor.ThermalSample(date: now.addingTimeInterval(-60), cpu: 1, fanRPM: [])]
-        try JSONEncoder().encode(saved).write(to: historyURL)
+        let archive = SystemMonitor.ThermalArchive(version: 1, revision: 1, samples: saved)
+        try JSONEncoder().encode(archive).write(to: historyURL)
         start(ScriptedSampler([sample(0)]))
         XCTAssertEqual(monitor.thermalHistory.map(\.cpu), [1, 2])
     }
@@ -486,8 +711,10 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertNil(monitor.thermalHistory.last?.cpu)
         monitor.refresh()
         try await waitUntil { FileManager.default.fileExists(atPath: self.historyURL.path) }
-        let saved = try JSONDecoder().decode([SystemMonitor.ThermalSample].self, from: Data(contentsOf: historyURL))
-        XCTAssertEqual(saved.count, 2)
+        let saved = try JSONDecoder().decode(SystemMonitor.ThermalArchive.self, from: Data(contentsOf: historyURL))
+        XCTAssertEqual(saved.version, 1)
+        XCTAssertEqual(saved.revision, 2)
+        XCTAssertEqual(saved.samples.count, 2)
     }
 
     func testSamplingIntervalIsClamped() {

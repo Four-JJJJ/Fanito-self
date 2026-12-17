@@ -164,6 +164,11 @@ nonisolated struct IOPMConnectionAPI {
 /// 在当前 run loop 上转发真正的系统睡眠和唤醒。
 /// 优先用 IOPMConnection，睡眠通知要等回调返回并确认后系统才继续睡。
 nonisolated final class SystemPowerObserver {
+    typealias LegacyRegistration = (
+        UnsafeMutableRawPointer?, UnsafeMutablePointer<IONotificationPortRef?>?, IOServiceInterestCallback?,
+        UnsafeMutablePointer<io_object_t>?
+    ) -> io_connect_t
+
     enum LegacyMessage: Equatable {
         case canSleep
         case willSleep
@@ -203,6 +208,7 @@ nonisolated final class SystemPowerObserver {
     private let name: String
     private let onEvent: (SystemPowerEvent) -> Void
     private let capabilityAPI: IOPMConnectionAPI?
+    private let registerLegacy: LegacyRegistration
     private let allowPowerChange: (io_connect_t, Int) -> Void
 
     private var stateMachine = SystemPowerStateMachine()
@@ -226,12 +232,14 @@ nonisolated final class SystemPowerObserver {
     init(
         name: String,
         capabilityAPI: IOPMConnectionAPI? = IOPMConnectionAPI.resolveSystem(),
+        registerLegacy: @escaping LegacyRegistration = IORegisterForSystemPower,
         allowPowerChange: @escaping (io_connect_t, Int) -> Void = { _ = IOAllowPowerChange($0, $1) },
         onEvent: @escaping (SystemPowerEvent) -> Void
     ) {
         self.log = Logger(subsystem: name, category: "power")
         self.name = name
         self.capabilityAPI = capabilityAPI
+        self.registerLegacy = registerLegacy
         self.allowPowerChange = allowPowerChange
         self.onEvent = onEvent
     }
@@ -334,16 +342,16 @@ nonisolated final class SystemPowerObserver {
         let context = Unmanaged.passUnretained(self).toOpaque()
         var notifyPort: IONotificationPortRef?
         var notifier: io_object_t = IO_OBJECT_NULL
-        let rootPort = IORegisterForSystemPower(context, &notifyPort, { context, _, messageType, argument in
+        let rootPort = registerLegacy(context, &notifyPort, { context, _, messageType, argument in
             guard let context else { return }
             Unmanaged<SystemPowerObserver>.fromOpaque(context).takeUnretainedValue()
                 .handleLegacyMessage(messageType, argument: argument)
         }, &notifier)
-        guard rootPort != IO_OBJECT_NULL, let notifyPort else {
+        guard rootPort != IO_OBJECT_NULL, notifier != IO_OBJECT_NULL, let notifyPort,
+              let source = IONotificationPortGetRunLoopSource(notifyPort)?.takeUnretainedValue() else {
             Self.releaseLegacyResources(rootPort: rootPort, notifyPort: notifyPort, notifier: &notifier)
             return false
         }
-        let source = IONotificationPortGetRunLoopSource(notifyPort).takeUnretainedValue()
         CFRunLoopAddSource(runLoop, source, .commonModes)
         activeTransport = .legacySystemPower(
             runLoop: runLoop,
@@ -363,5 +371,28 @@ nonisolated final class SystemPowerObserver {
         if notifier != IO_OBJECT_NULL { IODeregisterForSystemPower(&notifier) }
         if let notifyPort { IONotificationPortDestroy(notifyPort) }
         if rootPort != IO_OBJECT_NULL { IOServiceClose(rootPort) }
+    }
+}
+
+/// 两路监听都不可用时禁止接管，待系统服务恢复后再放行。
+@MainActor
+final class PowerMonitoring {
+    private let observer: SystemPowerObserver
+    private let schedule: (Timer) -> Void
+
+    init(observer: SystemPowerObserver, schedule: @escaping (Timer) -> Void = { RunLoop.main.add($0, forMode: .common) }) {
+        self.observer = observer
+        self.schedule = schedule
+    }
+
+    func start(_ readiness: @escaping @MainActor (Bool) -> Void) {
+        let ready = observer.start()
+        readiness(ready)
+        guard !ready else { return }
+        let timer = Timer(timeInterval: 15, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.start(readiness) }
+        }
+        timer.tolerance = 1
+        schedule(timer)
     }
 }

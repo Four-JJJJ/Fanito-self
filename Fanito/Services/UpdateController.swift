@@ -30,15 +30,31 @@ private final class UpdateWindowLevelCoordinator: NSObject, SPUStandardUserDrive
     }
 }
 
-/// Sparkle 正常检查（每日自动检查、手动检查）的结果：找到就是新版本号，没有就是 nil
+/// 自动下载可能在下一次普通退出时直接替换程序，此时也必须等服务交还。
 @MainActor
-private final class UpdateResultDelegate: NSObject, SPUUpdaterDelegate {
+final class UpdateResultDelegate: NSObject, SPUUpdaterDelegate {
     private static let log = Logger(subsystem: FanitoService.appBundleID, category: "update")
     var onResult: ((String?) -> Void)?
+    private(set) var requiresConfirmation = false
+
+    // 随后的检查即使失败，已就绪的安装器仍可能在本次退出时替换应用。
+    func installationPrepared() {
+        requiresConfirmation = true
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        installationPrepared()
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        installationPrepared()
+        return false
+    }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         let nsError = error as NSError
-        Self.log.error("Update check failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) message=\(nsError.localizedDescription, privacy: .public)")
+        Self.log.error("Update check failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) message=\(nsError.localizedDescription, privacy: .private)")
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
@@ -75,6 +91,7 @@ final class UpdateController: ObservableObject {
 
     private let userDriverDelegate = UpdateWindowLevelCoordinator()
     private let resultDelegate = UpdateResultDelegate()
+    var requiresConfirmedRelease: Bool { resultDelegate.requiresConfirmation }
     private let updaterController: SPUStandardUpdaterController?
     private var observations: Set<AnyCancellable> = []
 

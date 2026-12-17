@@ -3,12 +3,46 @@ import Foundation
 /// App 与特权后台服务共用的标识。
 nonisolated enum FanitoService {
     static let helperBundleID = "com.seaony.Fanito.helper"
+    #if DEBUG
+    private static let development = true
+    #else
+    private static let development = false
+    #endif
     static let helperPlistName = "\(helperBundleID).plist"
     static let appBundleID = "com.seaony.Fanito"
+
+    static func clientRequirement(teamID: String?) -> String? {
+        requirement(identifier: appBundleID, teamID: teamID, development: development)
+    }
+
+    static func controlRequirement(teamID: String?) -> String? {
+        requirement(identifier: helperBundleID, teamID: teamID, development: development)
+    }
+
+    // 1.3.1 和 1.4.0 的服务签名省略了 .helper。仅构建号查询和迁移交还接受旧标识。
+    static func helperRequirement(teamID: String?) -> String? {
+        guard let current = controlRequirement(teamID: teamID),
+              let legacy = requirement(identifier: appBundleID, teamID: teamID, development: false) else { return nil }
+        return "(\(current)) or (\(legacy))"
+    }
+
+    static func requirement(identifier: String, teamID: String?, development: Bool) -> String? {
+        guard identifier == appBundleID || identifier == helperBundleID,
+              let teamID, teamID.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let peer = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(teamID)\""
+        guard !development else { return peer }
+        return peer + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and !(entitlement[\"com.apple.security.get-task-allow\"] exists)"
+    }
 }
 
 /// 后台服务写风扇的最坏耗时，两边共用，App 的回复超时不会短于服务自己的解锁重试。
 nonisolated enum FanControlTiming {
+    static let leaseTTL: TimeInterval = 10
+    static let maximumSampleAge: TimeInterval = 15
     static let maximumFanCount = 8
     static let manualModeUnlockSettle: TimeInterval = 0.5
     static let manualModeUnlockDeadline: TimeInterval = 30
@@ -26,7 +60,7 @@ nonisolated enum FanControlTiming {
     static func writeReplyTimeout(fanCount: Int, base: TimeInterval) -> TimeInterval {
         let fans = min(max(fanCount, 1), maximumFanCount)
         let perFan = manualModeUnlockSettle + manualModeUnlockDeadline + directManualModeHold + perFanIOAllowance
-        return base + Double(fans) * perFan + handBackWorstCase
+        return base + Double(fans) * perFan + handBackConfirmDeadline + handBackWorstCase
     }
 }
 

@@ -9,7 +9,7 @@ import UserNotifications
 /// 全程只读：不写 SMC，不调用任何会改变风扇或服务状态的方法。
 enum DiagnosticsReport {
     private nonisolated static let unavailable = "unavailable"
-    nonisolated static let formatVersion = 2
+    nonisolated static let formatVersion = 3
     private nonisolated static let notInCommandLine = "not available in command-line export"
 
     /// 主线程取界面状态，随后在后台读传感器和日志，不卡住界面。
@@ -20,68 +20,37 @@ enum DiagnosticsReport {
         let basics = basicsSection(snapshot: snapshot, notifications: notifications)
         let readings = readingsSection(snapshot: snapshot)
         let control = controlSection(fanController)
-        let installation = await Task.detached { installationSection() }.value
-        let hardware = await Task.detached { hardwareSection() }.value
-        let sensors = await Task.detached { sensorsSections() }.value
-        let crashes = await Task.detached { crashSection() }.value
-        let logs = await Task.detached { logSection() }.value
-        return assemble([basics, installation, hardware, readings, sensors.raw, sensors.evidence, control,
-                         preferencesSection(), crashes, logs])
+        let preferences = preferencesSection(presets: fanController.presets)
+        return await Task.detached {
+            assemble(basics: basics, readings: readings, control: control, preferences: preferences)
+        }.value
     }
 
-    /// 命令行导出（App 打不开时用）：不依赖界面对象，运行时才有的两节写明不可用。
     @MainActor
     static func generateStandalone() -> String {
+        assemble(basics: basicsSection(snapshot: nil, notifications: notInCommandLine),
+                 readings: section("Current readings", [notInCommandLine]),
+                 control: standaloneControlSection(), preferences: preferencesSection())
+    }
+
+    private nonisolated static func assemble(basics: String, readings: String, control: String, preferences: String) -> String {
         let sensors = sensorsSections()
-        return assemble([
-            basicsSection(snapshot: nil, notifications: notInCommandLine), installationSection(), hardwareSection(),
-            section("Current readings", [notInCommandLine]), sensors.raw, sensors.evidence,
-            standaloneControlSection(), preferencesSection(), crashSection(), logSection()
-        ])
+        let entries = DiagnosticArchive.local.lines
+        let decisions = DecisionLog.shared.lines
+        let sections = [
+            basics, installationSection(), hardwareSection(), readings, sensors.raw, sensors.evidence, control,
+            preferences, crashSection(),
+            section("Local diagnostics (MetricKit and main thread)", entries.isEmpty ? ["none"] : entries),
+            section("Control decisions (this process)", decisions.isEmpty ? ["none"] : decisions)
+        ]
+        return sections.joined(separator: "\n\n") + "\n"
     }
 
-    private nonisolated static func assemble(_ sections: [String]) -> String {
-        redact(sections.joined(separator: "\n\n") + "\n")
-    }
-
-    // MARK: - 隐私打码
-
-    /// 家目录换成 ~、路径里的用户短名换成 <user>。报告会被贴到公开 issue，整份文本出口统一过一遍。
-    /// 裸用户名只在作为路径组成部分时替换，免得把正文里的普通单词（fan、test、max）也替换掉。
-    nonisolated static func redact(
-        _ text: String, homes: [String] = realHomeDirectories(), user: String = NSUserName()
-    ) -> String {
-        // 开发者的用户名可能恰好出现在标识符里（com.<名>.Fanito），先换成占位符，打码后再还原，免得标识符被改坏
-        let identifiers = [FanitoService.helperBundleID, FanitoService.appBundleID]
-        var result = text
-        for (index, identifier) in identifiers.enumerated() {
-            result = result.replacingOccurrences(of: identifier, with: "\u{1}\(index)\u{1}")
-        }
-        // 文件系统默认不区分大小写，路径里的写法可能和账户记录不一致
-        for home in homes where home.count > 1 {
-            let pattern = NSRegularExpression.escapedPattern(for: home) + "(?![A-Za-z0-9_])"
-            result = result.replacingOccurrences(of: pattern, with: "~", options: [.regularExpression, .caseInsensitive])
-        }
-        if !user.isEmpty {
-            // 只替换作为路径组成部分的用户名；短名（fan、test）出现在正文里不能误伤
-            let pattern = "(?<=/)" + NSRegularExpression.escapedPattern(for: user) + "(?=/|\\s|\"|'|$)"
-            result = result.replacingOccurrences(
-                of: pattern, with: "<user>", options: [.regularExpression, .caseInsensitive]
-            )
-        }
-        for (index, identifier) in identifiers.enumerated() {
-            result = result.replacingOccurrences(of: "\u{1}\(index)\u{1}", with: identifier)
-        }
-        return result
-    }
-
-    nonisolated static func realHomeDirectories() -> [String] {
-        var homes = [NSHomeDirectory()]
-        if let entry = getpwuid(getuid()), let directory = entry.pointee.pw_dir {
-            let real = String(cString: directory)
-            if !homes.contains(real) { homes.append(real) }
-        }
-        return homes
+    // 只允许指定格式的系统字段，不输出不受控的错误文案、偏好或路径。
+    private nonisolated static func checked(_ value: String?, _ pattern: String) -> String {
+        guard let value, value.range(of: #"\A(?:"# + pattern + #")\z"#, options: .regularExpression) != nil
+        else { return unavailable }
+        return value
     }
 
     // MARK: - 格式化
@@ -112,7 +81,6 @@ enum DiagnosticsReport {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         let formatter = ISO8601DateFormatter()
-        formatter.timeZone = .current
         var lines = [
             "Report format: \(formatVersion)",
             "Fanito: \(version) (\(build))",
@@ -123,7 +91,6 @@ enum DiagnosticsReport {
             "App language: \(FanitoLocalization.currentLanguage.rawValue)",
             "Mounted volumes: \(SystemSampler.mountedVolumeCount())",
             "Previous exit: \(snapshot == nil ? standaloneExit() : AppLifecycleLog.previousExitDescription)",
-            "Admin group member: \(adminMembership())",
             "Notifications: \(notifications)"
         ]
         if let snapshot {
@@ -140,16 +107,6 @@ enum DiagnosticsReport {
         AppLifecycleLog.standaloneExitDescription(
             marker: AppLifecycleLog.storedRunningMarker(), otherInstanceRunning: AppLifecycleLog.otherInstanceRunning()
         )
-    }
-
-    /// 非管理员账户可能读不到 root 服务的日志，报告里注明。
-    private nonisolated static func adminMembership() -> String {
-        guard let group = getgrnam("admin") else { return unavailable }
-        var groups = [Int32](repeating: 0, count: 64)
-        var count = Int32(groups.count)
-        guard getgrouplist(NSUserName(), Int32(getgid()), &groups, &count) >= 0 else { return unavailable }
-        let isAdmin = groups.prefix(Int(count)).contains(Int32(bitPattern: group.pointee.gr_gid))
-        return isAdmin ? "yes" : "no (logs of the root helper may be unreadable)"
     }
 
     @MainActor
@@ -192,10 +149,10 @@ enum DiagnosticsReport {
     private nonisolated static func installationSection() -> String {
         let bundleURL = Bundle.main.bundleURL
         let location: String = switch classifyBundleLocation(bundleURL.path) {
-        case .applications: "/Applications"
-        case .userApplications: "~/Applications"
-        case .translocated: "App Translocation (running from a quarantined location; move the app to /Applications)"
-        case .mountedVolume: "mounted volume (possibly a disk image; copy the app to /Applications)"
+        case .applications: "system applications folder"
+        case .userApplications: "user applications folder"
+        case .translocated: "translocated"
+        case .mountedVolume: "mounted volume"
         case .other: "other location"
         }
         var lines = ["App location: \(location)"]
@@ -218,17 +175,7 @@ enum DiagnosticsReport {
             return "cannot create code object"
         }
         let check = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), nil)
-        var result = check == errSecSuccess
-            ? "valid"
-            : "INVALID (\(check): \(SecCopyErrorMessageString(check, nil) as String? ?? "?"))"
-        var info: CFDictionary?
-        if SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-           let info = info as? [String: Any] {
-            let team = info[kSecCodeInfoTeamIdentifier as String] as? String
-            let flags = (info[kSecCodeInfoFlags as String] as? UInt32) ?? 0
-            result += ", team \(team ?? "none")" + (flags & 0x2 != 0 ? ", ad-hoc" : "")
-        }
-        return result
+        return check == errSecSuccess ? "valid" : "INVALID (\(check))"
     }
 
     // MARK: - 硬件
@@ -322,20 +269,27 @@ enum DiagnosticsReport {
     // MARK: - 当前读数
 
     @MainActor
-    private static func readingsSection(snapshot: SystemSnapshot) -> String {
+    static func readingsSection(snapshot: SystemSnapshot) -> String {
         let power = snapshot.power
         let drive = snapshot.driveHealth
         var lines: [String] = []
         let age = number(ProcessInfo.processInfo.systemUptime - snapshot.sampledAt, "s")
         lines.append("Snapshot age: \(age) (didSampleChip=\(snapshot.didSampleChip), didSampleSSD=\(snapshot.didSampleSSD))")
-        lines.append("Host chip/model (app): \(snapshot.host.chip) / \(snapshot.host.model)")
-        lines.append("CPU temperature: \(number(power.cpuTemperatureCelsius, " C")) (source: \(text(power.cpuTemperatureSource)))")
-        lines.append("GPU temperature: \(number(power.gpuTemperatureCelsius, " C")) (source: \(text(power.gpuTemperatureSource)))")
-        lines.append("SSD temperature: \(number(drive.temperatureCelsius, " C")) stale=\(drive.temperatureIsStale) (source: \(text(drive.temperatureSource)))")
+        lines.append("CPU temperature: \(number(power.cpuTemperatureCelsius, " C")) (source: \(DecisionEvent.sourceLabel(power.cpuTemperatureSource)))")
+        lines.append("GPU temperature: \(number(power.gpuTemperatureCelsius, " C")) (source: \(DecisionEvent.sourceLabel(power.gpuTemperatureSource)))")
+        lines.append("SSD temperature: \(number(drive.temperatureCelsius, " C")) stale=\(drive.temperatureIsStale) (source: \(DecisionEvent.sourceLabel(drive.temperatureSource)))")
+        if let frame = snapshot.thermalFrame {
+            let now = ProcessInfo.processInfo.systemUptime
+            for (label, reading) in [("CPU", frame.cpu), ("GPU", frame.gpu), ("SSD", frame.ssd), ("Battery", frame.battery)] {
+                guard let reading else { continue }
+                let stamp = reading.stamp
+                lines.append("  \(label): \(reading.quality.rawValue), count=\(reading.count), mean=\(number(reading.value)), max=\(number(reading.maximum)), age=\(number(now - stamp.capturedAt, "s")), source=\(DecisionEvent.sourceLabel(reading.source)), sample=\(stamp.epoch)/\(stamp.sampleID)")
+            }
+        }
         let percent = number(power.batteryPercent, "%", digits: 0)
         let batteryTemperature = number(power.batteryTemperatureCelsius, " C")
         lines.append("Battery: \(percent), temperature \(batteryTemperature), charging=\(power.isCharging), external power=\(power.isExternalPowerConnected)")
-        lines.append("System load: \(number(power.systemLoadWatts, " W")) (source: \(text(power.systemLoadSource)))")
+        lines.append("System load: \(number(power.systemLoadWatts, " W")) (source: \(DecisionEvent.sourceLabel(power.systemLoadSource)))")
         lines.append("Adapter input: \(number(power.adapterInputWatts, " W"))")
         lines.append("Reported fan count (FNum): \(power.reportedFanCount)")
         lines.append("Fans read: \(power.fans.count)")
@@ -343,11 +297,11 @@ enum DiagnosticsReport {
         for fan in power.fans {
             let speed = number(fan.revolutionsPerMinute, " rpm", digits: 0)
             let range = "min \(number(fan.minimumRPM, digits: 0)), max \(number(fan.maximumRPM, digits: 0))"
-            lines.append("  Fan \(fan.index) \"\(fan.name)\": \(speed), \(range), target \(number(fan.targetRPM, digits: 0)), manual \(text(fan.isManual))")
+            lines.append("  Fan \(fan.index): \(speed), \(range), target \(number(fan.targetRPM, digits: 0)), manual \(text(fan.isManual))")
         }
         lines.append("Temperature sensors that fed the CPU/GPU averages this sample (\(power.temperatureSensors.count)):")
-        for sensor in power.temperatureSensors {
-            lines.append("  \(sensor.name): \(number(sensor.valueCelsius, " C"))")
+        for (index, sensor) in power.temperatureSensors.enumerated() {
+            lines.append("  Sensor \(index + 1): \(number(sensor.valueCelsius, " C"))")
         }
         return section("Current readings", lines)
     }
@@ -356,40 +310,45 @@ enum DiagnosticsReport {
 
     private nonisolated static func sensorsSections() -> (raw: String, evidence: String) {
         var lines = ["-- HID temperature services (usage page 0xff00, usage 5) --"]
-        let hid = FanitoHIDTemperatureServiceReadings()
+        let hid = FanitoHIDTemperatureServiceReadings().map(SensorFixture.HID.init)
         if hid.isEmpty { lines.append("none found") }
         for entry in hid {
-            let celsius = (entry["celsius"] as? NSNumber)?.doubleValue
-            let location = (entry["location"] as? String).map { " [location \($0)]" } ?? ""
-            lines.append("\(entry["name"] as? String ?? "?"): \(number(celsius, " C", digits: 2))\(location)")
+            lines.append("\(entry.name ?? "other"): \(number(entry.celsius, " C", digits: 2))")
         }
 
         lines.append("")
-        lines.append("-- SMC keys (T*, F*, P*, #KEY) --")
+        lines.append("-- SMC temperature, fan and power keys --")
         let started = Date()
         let reader = SMCSensorReader()
-        let enumeration = reader.enumerateKeys(include: { $0.first.map { "TFP".contains($0) } == true || $0 == "#KEY" })
+        let enumeration = reader.enumerateKeys(
+            readValue: SensorFixture.permitsRawValue,
+            include: { $0.hasPrefix("T") || $0.hasPrefix("F") || $0 == "PSTR" || $0 == "#KEY" }
+        )
         if let result = enumeration {
-            lines.append("Total keys (#KEY): \(result.total), listed: \(result.keys.count), "
+            let allowed = formatKeys(result.keys)
+            lines.append("Total keys (#KEY): \(result.total), listed: \(allowed.count), "
                 + "elapsed: \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
             lines.append(enumerationStatusLine(result))
-            lines.append(contentsOf: formatKeys(result.keys))
+            lines.append(contentsOf: allowed)
         } else {
             lines.append("SMC unavailable: could not open AppleSMC or read #KEY")
         }
-        let readings = hid.compactMap { entry in
-            (entry["name"] as? String).map { (name: $0, celsius: (entry["celsius"] as? NSNumber)?.doubleValue) }
-        }
-        return (section("Raw sensors", lines), temperatureEvidenceSection(hid: readings))
+        let readings = hid.map { (name: $0.name ?? "", celsius: $0.celsius) }
+        let keys = enumeration?.keys.filter { $0.value.map(SensorLimits.temperature.contains) == true }.map(\.name) ?? []
+        return (section("Raw sensors", lines), temperatureEvidenceSection(hid: readings, keys: keys))
     }
 
     // MARK: - 温度来源证据
+
+    private nonisolated static func probeReason(_ reason: String) -> String {
+        checked(reason, #"IOReturn 0x[A-F0-9]{8}|SMC result 0x[A-F0-9]{2}|bad data size [0-9]+|invalid key name|cannot open AppleSMC|keyInfo ok but reading bytes failed"#)
+    }
 
     nonisolated static func enumerationStatusLine(_ result: SMCSensorReader.Enumeration) -> String {
         if result.isComplete { return "Enumeration: complete" }
         var line = "Enumeration: INCOMPLETE (\(result.indexFailures) of \(result.total) index reads failed"
         if let index = result.interruptedAt { line += ", connection lost at index \(index)" }
-        if !result.failureReasons.isEmpty { line += "; " + result.failureReasons.joined(separator: ", ") }
+        if !result.failureReasons.isEmpty { line += "; " + result.failureReasons.map(probeReason).joined(separator: ", ") }
         return line + "); the key list below may be missing keys"
     }
 
@@ -403,7 +362,7 @@ enum DiagnosticsReport {
             case .missing:
                 return "  \(key): missing (key not present in SMC)"
             case .readError(let reason):
-                return "  \(key): read error (\(reason))"
+                return "  \(key): read error (\(probeReason(reason)))"
             case .value(let dump):
                 guard let value = dump.value else {
                     return "  \(key): undecoded (type \(dump.type), \(dump.bytes.count)B)"
@@ -425,7 +384,7 @@ enum DiagnosticsReport {
         } else if let table, table.valid > 0 {
             choice = "\(table.source) (\(table.valid) of \(table.total) keys valid)"
         } else if let tdieCount, tdieCount > 0 {
-            choice = "PMU tdie (\(tdieCount) services with valid readings)"
+            choice = "PMU tdie (estimated, \(tdieCount) services with valid readings)"
         } else {
             choice = "none"
         }
@@ -437,7 +396,7 @@ enum DiagnosticsReport {
         hid.filter { matching($0.name) && $0.celsius.map(SensorLimits.temperature.contains) == true }.count
     }
 
-    private nonisolated static func temperatureEvidenceSection(hid: [(name: String, celsius: Double?)]) -> String {
+    private nonisolated static func temperatureEvidenceSection(hid: [(name: String, celsius: Double?)], keys: [String]) -> String {
         // 全表枚举中途断连会让共用读取器进入冷却，后面的逐键探测全部失败；这里单独建一个读取器
         let reader = SMCSensorReader()
         let hidNames = hid.map(\.name)
@@ -471,8 +430,10 @@ enum DiagnosticsReport {
         } else {
             lines.append("No candidate SMC key list for this chip (Intel Mac or a generation the app doesn't know)")
             if brand.hasPrefix("Apple") {
-                lines.append(sourceConclusion(title: "CPU", mtrCount: validCPUMTR, table: nil, tdieCount: validTdie))
-                lines.append(sourceConclusion(title: "GPU", mtrCount: validGPUMTR, table: nil, tdieCount: nil))
+                lines.append(sourceConclusion(title: "CPU", mtrCount: 0, table: nil, tdieCount: validTdie))
+                let discovered = AppleChipSensors.unknownGPUKeys(keys)
+                lines.append(discovered.isEmpty ? "GPU would use: none" :
+                             "GPU would use: SMC Tg discovery (display only, \(discovered.count) keys)")
             } else {
                 lines.append("CPU would use: Intel SMC keys (not probed here)")
             }
@@ -530,10 +491,13 @@ enum DiagnosticsReport {
     }
 
     nonisolated static func formatKeys(_ keys: [SMCSensorReader.KeyDump]) -> [String] {
-        keys.sorted { $0.name < $1.name }.map { key in
+        keys.sorted { $0.name < $1.name }.compactMap { key in
+            guard SensorFixture.permitsRawBytes(key),
+                  checked(key.name, #"[#A-Za-z0-9! ]{4}"#) != unavailable else { return nil }
+            let type = SensorTables.normalizedType(key.type).padding(toLength: 4, withPad: " ", startingAt: 0)
             let hex = key.bytes.isEmpty ? "unreadable" : key.bytes.map { String(format: "%02x", $0) }.joined(separator: " ")
             let value = key.value.map { String(format: "%.3f", $0) } ?? "undecoded"
-            return "\(key.name)  \(key.type)  \(key.bytes.count)B  \(value)  [\(hex)]"
+            return "\(key.name)  \(type)  \(key.bytes.count)B  \(value)  [\(hex)]"
         }
     }
 
@@ -543,31 +507,42 @@ enum DiagnosticsReport {
     private static func controlSection(_ controller: FanController) -> String {
         func modeName(_ mode: FanController.Mode) -> String {
             switch mode {
-            case .automatic: return "automatic (handed to macOS)"
+            case .automatic: return "automatic"
             case .manual: return "manual"
             case .preset(let id):
-                let preset = controller.presets.first { $0.id == id }
-                return "preset \(id.token) \"\(preset?.title ?? "?")\" curve sensor=\(controller.curve(for: id).sensor.rawValue)"
+                guard let index = controller.presets.firstIndex(where: { $0.id == id }),
+                      let curve = controller.curve(for: id) else { return "missing preset" }
+                return "preset #\(index + 1) sensor=\(curve.sensor.rawValue) aggregation=\(curve.aggregation.rawValue)"
             }
         }
         let registration = FanServiceManager.statusName(SMAppService.daemon(plistName: FanitoService.helperPlistName).status)
         let queried = controller.lastHelperBuildQueryAt.map { ", queried \(number(Date().timeIntervalSince($0), "s", digits: 0)) ago" } ?? ""
+        let build = checked(controller.lastHelperBuildResult, #"running build [0-9.]{1,40}|no response \(timeout\)|failed \(NSCocoaErrorDomain -?[0-9]+\)"#)
+        let state = switch controller.serviceState {
+        case .checking: "checking"
+        case .notInstalled: "notInstalled"
+        case .requiresApproval: "requiresApproval"
+        case .ready: "ready"
+        case .unavailable: unavailable
+        case .needsApplicationsFolder: "needsApplicationsFolder"
+        }
+        let confirmed = controller.confirmedTargets.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }
         return section("Fan control", [
             "Service registration (SMAppService): \(registration)",
-            "Service state (controller): \(controller.serviceState)",
+            "Service state (controller): \(state)",
             "Expected helper build: \(FanServiceManager.currentBuild)",
-            "Running helper build: \(controller.lastHelperBuildResult ?? "not queried yet")\(queried)",
+            "Running helper build: \(build)\(queried)",
             "Helper label: \(FanitoService.helperBundleID)",
             "Requested mode: \(modeName(controller.mode))",
-            "Active mode (hardware confirmed): \(modeName(controller.activeMode))",
-            "Controlling: \(controller.isControlling), applying: \(controller.isApplying)",
+            "Control phase: \(controller.phase.rawValue)",
+            "Active mode (hardware confirmed): \(controller.phase == .controlled ? modeName(controller.activeMode) : unavailable)",
             "Control temperature: \(number(controller.controlTemperature, " C"))",
             "Curve output: \(number(controller.curveOutputPercent, "%"))",
-            "Temperature reading: \(text(controller.temperatureReading))",
-            "Target RPMs: \(controller.targetRPMs.map { number($0, digits: 0) })",
+            "Planned RPMs: \(controller.targetRPMs.map { number($0, digits: 0) })",
+            "Confirmed RPMs: \(controller.phase == .controlled ? confirmed.joined(separator: ",") : unavailable)",
             "Manual percent: \(number(controller.manualPercent, "%", digits: 0)), synced: \(controller.syncManualFans)",
             "Launch behavior: \(controller.launchBehavior.rawValue)",
-            "Last error: \(controller.lastError ?? "none")"
+            "Has error: \(controller.lastError != nil)"
         ])
     }
 
@@ -593,49 +568,70 @@ enum DiagnosticsReport {
         defer { try? FileManager.default.removeItem(at: output) }
         guard FileManager.default.createFile(atPath: output.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: output) else { return ["launchctl: cannot create temporary file"] }
+        defer { try? handle.close() }
         process.standardOutput = handle
         process.standardError = handle
-        do { try process.run() } catch { return ["launchctl: cannot run (\(error.localizedDescription))"] }
-        let deadline = Date().addingTimeInterval(launchctlTimeout)
-        while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        do { try process.run() } catch { return ["launchctl: cannot run"] }
+        let deadline = ProcessInfo.processInfo.systemUptime + launchctlTimeout
+        while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
         if process.isRunning {
             process.terminate()
-            process.waitUntilExit()
             return ["launchctl: timed out after \(Int(launchctlTimeout))s"]
         }
-        try? handle.close()
         let text = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
         return launchctlSummaryLines(output: text, status: process.terminationStatus)
     }
 
-    /// 只留 state、pid、runs、last exit code 这几行；失败时写 launchctl 自己的说明。
     nonisolated static func launchctlSummaryLines(output: String, status: Int32) -> [String] {
+        guard status == 0 else { return ["launchctl print: failed with status \(status)"] }
         let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard status == 0 else {
-            let reason = lines.first ?? "no output"
-            return ["launchctl print: failed with status \(status) (\(reason))"]
-        }
-        let wanted = ["state = ", "pid = ", "runs = ", "last exit code = "]
-        let kept = lines.filter { line in wanted.contains { line.hasPrefix($0) } }
-        // 嵌套的服务块里也可能有同名行，只取第一次出现
-        var seen = Set<String>()
-        let summary = kept.filter { line in
-            guard let key = wanted.first(where: { line.hasPrefix($0) }) else { return false }
-            return seen.insert(key).inserted
-        }
+        let patterns = [
+            #"state = (?:running|not running|waiting|exited|spawn scheduled|throttled)"#,
+            #"runs = [0-9]+"#, #"pid = [0-9]+"#, #"last exit code = (?:-?[0-9]+|\(never exited\))"#
+        ]
+        let summary = patterns.compactMap { pattern in lines.first { checked($0, pattern) != unavailable } }
         return summary.isEmpty ? ["launchctl print: no state lines found"] : summary.map { "launchctl: \($0)" }
     }
 
     // MARK: - 偏好设置
 
-    private nonisolated static func preferencesSection() -> String {
+    @MainActor
+    private static func preferencesSection(presets: [FanPreset]? = nil) -> String {
         let domain = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
-        // NS 开头的是系统替 App 存的窗口位置、保存面板书签等，与排查无关，书签里还编码了路径
-        let lines = domain.keys.filter { !$0.hasPrefix("NS") }.sorted().map { key -> String in
-            // 曲线等 JSON 以 Data 存放，能当文本读就原样列出
-            let raw = (domain[key] as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? "\(domain[key] ?? "")"
-            let value = raw.replacingOccurrences(of: "\n", with: " ")
-            return "\(key) = \(value.count > 600 ? String(value.prefix(600)) + "…(truncated)" : value)"
+        return preferencesSection(domain: domain, presets: presets)
+    }
+
+    @MainActor
+    static func preferencesSection(domain: [String: Any], presets: [FanPreset]? = nil) -> String {
+        var lines: [String] = []
+        let keys = [
+            PreferenceKey.samplingInterval, PreferenceKey.cpuAlertThreshold, PreferenceKey.memoryAlertThreshold,
+            PreferenceKey.diskAlertThreshold, PreferenceKey.temperatureAlertThreshold, PreferenceKey.notificationAlerts,
+            PreferenceKey.alertSounds, PreferenceKey.repeatAlerts, FanPreferenceKey.manualPercent,
+            FanPreferenceKey.syncManualFans, FanPreferenceKey.automaticRestoreDuration
+        ]
+        for key in keys {
+            if let value = domain[key] as? NSNumber, value.doubleValue.isFinite {
+                lines.append("\(key) = \(value.stringValue)")
+            }
+        }
+        if let raw = domain[PreferenceKey.temperatureUnit] as? String, let unit = TemperatureUnit(rawValue: raw) {
+            lines.append("temperatureUnit = \(unit.rawValue)")
+        }
+        // 图形界面沿用控制器过滤坏记录后的次序；命令行只读旧数据，不触发迁移。
+        if let presets {
+            for (index, preset) in presets.enumerated() {
+                lines.append("preset #\(index + 1) sensor=\(preset.curve.sensor.rawValue) aggregation=\(preset.curve.aggregation.rawValue)")
+            }
+        } else if let data = domain[FanPreferenceKey.customPresets] as? Data,
+           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let presets = payload["presets"] as? [Any] {
+            for (index, item) in presets.enumerated() {
+                guard let preset = item as? [String: Any], let curve = preset["curve"] as? [String: Any],
+                      let raw = curve["sensor"] as? String, let sensor = FanCurveSensor(rawValue: raw) else { continue }
+                let ordinal = BuiltInCoolingPreset.allCases.count + index + 1
+                lines.append("preset #\(ordinal) sensor=\(sensor.rawValue)")
+            }
         }
         return section("Preferences", lines.isEmpty ? ["(none)"] : lines)
     }
@@ -664,7 +660,7 @@ enum DiagnosticsReport {
                     if let modified, now.timeIntervalSince(modified) <= crashWindow { candidates.append((file, modified)) }
                 }
             } catch {
-                lines.append("Cannot read \(directory.path): \(error.localizedDescription)")
+                lines.append("Cannot read \(crashLocation(directory.path))")
             }
         }
         candidates.sort { $0.modified > $1.modified }
@@ -673,18 +669,24 @@ enum DiagnosticsReport {
             lines.append("")
             let size = (try? candidate.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             if size > crashFileSizeLimit {
-                lines.append("\(candidate.url.path): skipped, file too large (\(size) bytes)")
+                lines.append("\(crashLocation(candidate.url.path)): skipped, file too large (\(size) bytes)")
             } else if let data = try? Data(contentsOf: candidate.url) {
                 lines.append(contentsOf: crashSummary(path: candidate.url.path, data: data))
             } else {
-                lines.append("\(candidate.url.path): cannot read file")
+                lines.append("\(crashLocation(candidate.url.path)): cannot read file")
             }
         }
         return section("Crash reports (last 7 days)", lines)
     }
 
     nonisolated static func isOurCrashFile(_ name: String) -> Bool {
-        name.hasPrefix("Fanito") || name.hasPrefix(FanitoService.helperBundleID)
+        name.hasPrefix("Fanito-") || name.hasPrefix(FanitoService.helperBundleID + "-")
+    }
+
+    private nonisolated static func crashLocation(_ path: String) -> String {
+        if path.hasPrefix(NSHomeDirectory() + "/Library/Logs/") { return "Crash report (user logs)" }
+        if path.hasPrefix("/Library/Logs/") { return "Crash report (system logs)" }
+        return "Crash report (other location)"
     }
 
     /// 解析一份 .ips（第一行头部 JSON，其余是正文 JSON），只摘要关键字段。
@@ -692,18 +694,18 @@ enum DiagnosticsReport {
         guard let newline = data.firstIndex(of: UInt8(ascii: "\n")),
               let header = try? JSONSerialization.jsonObject(with: data[..<newline]) as? [String: Any],
               let body = try? JSONSerialization.jsonObject(with: data[data.index(after: newline)...]) as? [String: Any]
-        else { return ["\(path): not a readable .ips file"] }
+        else { return ["\(crashLocation(path)): not a readable .ips file"] }
 
-        var lines = [path]
-        lines.append("  Time: \(header["timestamp"] as? String ?? unavailable)")
-        let process = header["app_name"] as? String ?? unavailable
-        lines.append("  Process: \(process) \(header["app_version"] as? String ?? "")".trimmingCharacters(in: .whitespaces))
+        var lines = [crashLocation(path)]
+        lines.append("  Time: \(checked(header["timestamp"] as? String, #"[0-9+.: -]{10,40}"#))")
+        let process = header["app_name"] as? String
+        let name = process == "Fanito" || process == FanitoService.helperBundleID ? process : nil
+        lines.append("  Process: \(name ?? unavailable) \(checked(header["app_version"] as? String, #"[0-9.]{1,40}"#))")
         let exception = body["exception"] as? [String: Any]
-        lines.append("  Exception: \(exception?["type"] as? String ?? unavailable)")
-        lines.append("  Signal: \(exception?["signal"] as? String ?? unavailable)")
+        lines.append("  Exception: \(checked(exception?["type"] as? String, #"EXC_[A-Z_]{2,32}"#))")
+        lines.append("  Signal: \(checked(exception?["signal"] as? String, #"SIG[A-Z]{2,12}"#))")
         let termination = body["termination"] as? [String: Any]
-        let reason = [termination?["namespace"] as? String, termination?["indicator"] as? String].compactMap { $0 }
-        lines.append("  Termination: \(reason.isEmpty ? unavailable : reason.joined(separator: " "))")
+        lines.append("  Termination: \(checked(termination?["namespace"] as? String, #"SIGNAL|DYLD|CODESIGNING|WATCHDOG|RESOURCE|TCC"#))")
 
         let threads = body["threads"] as? [[String: Any]] ?? []
         let index = body["faultingThread"] as? Int
@@ -717,72 +719,11 @@ enum DiagnosticsReport {
         lines.append("  Crashed thread \(index.map(String.init) ?? "?"), top \(min(frames.count, crashFrameLimit)) of \(frames.count) frames:")
         for (position, frame) in frames.prefix(crashFrameLimit).enumerated() {
             let imageIndex = frame["imageIndex"] as? Int
-            let module = imageIndex.flatMap { images.indices.contains($0) ? images[$0]["name"] as? String : nil } ?? "?"
+            let name = imageIndex.flatMap { images.indices.contains($0) ? images[$0]["name"] as? String : nil }
+            let module = name == "Fanito" || name == FanitoService.helperBundleID ? name ?? "?" : "external"
             let offset = frame["imageOffset"] as? Int ?? 0
-            let location: String
-            if let symbol = frame["symbol"] as? String {
-                location = "\(symbol) + \(frame["symbolLocation"] as? Int ?? 0)"
-            } else {
-                location = "+0x" + String(offset, radix: 16)
-            }
-            lines.append("    \(position)  \(module)  \(location)")
+            lines.append("    \(position)  \(module)  +0x\(String(offset, radix: 16))")
         }
         return lines
-    }
-
-    // MARK: - 最近日志
-
-    private nonisolated static let logTimeout: TimeInterval = 20
-    private nonisolated static let logLineLimit = 3_000
-
-    private nonisolated static func logSection() -> String {
-        let predicate = "subsystem == \"\(FanitoService.appBundleID)\" OR subsystem == \"\(FanitoService.helperBundleID)\""
-        let directory = FileManager.default.temporaryDirectory
-        let output = directory.appendingPathComponent("fanito-log-\(UUID().uuidString).txt")
-        let errors = directory.appendingPathComponent("fanito-log-\(UUID().uuidString).err")
-        defer {
-            try? FileManager.default.removeItem(at: output)
-            try? FileManager.default.removeItem(at: errors)
-        }
-        guard FileManager.default.createFile(atPath: output.path, contents: nil),
-              FileManager.default.createFile(atPath: errors.path, contents: nil),
-              let outHandle = try? FileHandle(forWritingTo: output),
-              let errHandle = try? FileHandle(forWritingTo: errors)
-        else { return section("Recent log (last 24h)", ["Could not create temporary files for log output"]) }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-        process.arguments = ["show", "--last", "24h", "--style", "compact", "--info", "--predicate", predicate]
-        process.standardOutput = outHandle
-        process.standardError = errHandle
-        do {
-            try process.run()
-        } catch {
-            return section("Recent log (last 24h)", ["Could not run /usr/bin/log: \(error.localizedDescription)"])
-        }
-        // 输出写文件而不是管道，免得缓冲区写满卡住子进程
-        let deadline = Date().addingTimeInterval(logTimeout)
-        while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
-        var notes: [String] = []
-        if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
-            notes.append("log show timed out after \(Int(logTimeout))s and was stopped; output below may be incomplete")
-        } else if process.terminationStatus != 0 {
-            notes.append("log show exited with status \(process.terminationStatus)")
-        }
-        try? outHandle.close()
-        try? errHandle.close()
-
-        let stderr = (try? String(contentsOf: errors, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !stderr.isEmpty { notes.append("stderr: \(stderr)") }
-        let body = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
-        var logLines = body.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        if logLines.count > logLineLimit {
-            notes.append("truncated to the last \(logLineLimit) of \(logLines.count) lines")
-            logLines = Array(logLines.suffix(logLineLimit))
-        }
-        if logLines.isEmpty { notes.append("no log lines returned") }
-        return section("Recent log (last 24h)", notes.map { "[\($0)]" } + logLines)
     }
 }

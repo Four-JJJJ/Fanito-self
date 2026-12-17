@@ -1,22 +1,65 @@
 import Foundation
 
-/// 特权服务只开放有边界的风扇操作，绝不开放任意 SMC 写入。
+/// 连接只传定型消息，不允许指定硬件键或任意写入。
 @objc nonisolated protocol FanitoHelperProtocol {
-    /// 按风扇下发目标转速：`indexes[i]` 号风扇切到手动并写 `rpms[i]`（服务会限制在该风扇的最低 / 最高转速内）。
-    /// 任一风扇失败时服务会把所有风扇交还 macOS 再回复失败。
-    func setFanTargets(
-        _ indexes: [Int],
-        rpms: [Float],
-        reply: @escaping @Sendable (Bool, String?) -> Void
-    )
+    func hello(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
+    func acquire(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
+    func apply(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
+    func renew(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
+    func release(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
+    func status(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
 
-    /// 把所有风扇交还 macOS。
-    func restoreAutomatic(
-        reply: @escaping @Sendable (Bool, String?) -> Void
-    )
+    // 仅在迁移已发布的旧服务时使用。
+    func getBuildVersion(reply: @escaping @Sendable (String) -> Void)
+    func restoreAutomatic(reply: @escaping @Sendable (Bool, String?) -> Void)
+}
 
-    /// 只读：服务进程启动时所属 App 的构建号。App 更新后还在跑的旧服务会报旧值。
-    func getBuildVersion(
-        reply: @escaping @Sendable (String) -> Void
-    )
+nonisolated enum KeyCapability: String, Codable, Sendable {
+    case unknown, absent, present
+}
+
+nonisolated enum ControlPhase: String, Codable, Sendable {
+    case requested, applying, controlled, releasing, released, unknown, recoveryRequired
+}
+
+nonisolated enum ControlRejection: String, Codable, Sendable {
+    case incompatible, invalidRequest, ownedByAnotherSession, staleSequence, staleSample
+    case leaseExpired, protectionUnavailable, protectionTriggered, recoveryRequired, busy, sleeping, shuttingDown
+}
+
+nonisolated struct SampleStamp: Codable, Equatable, Sendable {
+    let epoch: UInt64
+    let sampleID: UInt64
+    let capturedAt: TimeInterval
+}
+
+nonisolated struct ControlRequest: Codable, Equatable, Sendable {
+    static let currentVersion = 2
+    var version = Self.currentVersion
+    var requestID = UUID()
+    var lease: UUID?
+    var generation: UInt64 = 0
+    var sequence: UInt64 = 0
+    var sample: SampleStamp?
+    var targets: [Int: Float] = [:]
+    var explicit = false
+}
+
+nonisolated struct ControlReceipt: Codable, Equatable, Sendable {
+    var version = ControlRequest.currentVersion
+    let requestID: UUID
+    var build = ""
+    var lease: UUID?
+    var generation: UInt64 = 0
+    var phase: ControlPhase = .released
+    var targets: [Int: Float] = [:]
+    var modes: [Int: Int] = [:]
+    var rejection: ControlRejection?
+    var failure: HelperControlFailure?
+    var rollbackFailed = false
+    var fault: String?
+    var durationMS = 0
+    var sample: SampleStamp?
+
+    var succeeded: Bool { rejection == nil && failure == nil && !rollbackFailed }
 }

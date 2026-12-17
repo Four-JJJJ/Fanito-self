@@ -1,10 +1,11 @@
 import Foundation
 import IOKit
 import os
+import Synchronization
 
 enum FanHardwareError: LocalizedError {
     case unavailable(Int32)
-    case operation(String, Int32)
+    case operation(String, Int32, operation: String = "read", stage: String = "preflight")
     case invalidValue(String)
     case unlockTimeout(Int)
     case modeKeyMissing
@@ -22,7 +23,7 @@ enum FanHardwareError: LocalizedError {
         switch self {
         case .unavailable(let code):
             "Unable to connect to AppleSMC with privileges (\(code))"
-        case .operation(let key, let code):
+        case .operation(let key, let code, _, _):
             "SMC operation \(key) failed (\(code))"
         case .invalidValue(let key):
             "SMC key \(key) returned invalid data"
@@ -48,14 +49,14 @@ extension FanHardwareError {
 
     /// SMC 明确回答键不存在，而不是没答上。
     var isKeyNotFound: Bool {
-        if case .operation(_, Self.keyNotFoundCode) = self { return true }
+        if case .operation(_, Self.keyNotFoundCode, _, _) = self { return true }
         return false
     }
 
     /// SMC 明确拒绝了这次操作（桥接层把 SMC 自己的结果码放在 0x10000 段），
     /// 而不是超时、连接断开这类没答上的情况。
     var isSMCRejection: Bool {
-        if case .operation(_, let code) = self { return UInt32(bitPattern: code) & 0xFFFF_0000 == 0x10000 }
+        if case .operation(_, let code, _, _) = self { return UInt32(bitPattern: code) & 0xFFFF_0000 == 0x10000 }
         return false
     }
 
@@ -65,9 +66,9 @@ extension FanHardwareError {
         switch self {
         case .unavailable(let code):
             return HelperControlFailure(code: .smcConnectionFailed, resultCode: code, durationMS: durationMS, message: message)
-        case .operation(let key, let code):
+        case .operation(let key, let code, let operation, let stage):
             return HelperControlFailure(code: .smcOperationFailed, smcKey: key, resultCode: code,
-                                        durationMS: durationMS, message: message)
+                                        durationMS: durationMS, operation: operation, stage: stage, message: message)
         case .invalidValue(let key):
             return HelperControlFailure(code: .smcInvalidValue, smcKey: key, durationMS: durationMS, message: message)
         case .unlockTimeout(let fan):
@@ -92,34 +93,85 @@ protocol SMCKeyStore: AnyObject {
     func write(_ name: String, _ value: FanitoSMCValue) throws
 }
 
+/// 与硬件串行队列独立。无在途调用时不唤醒，前一次迟到的定时事件不能误杀下一次调用。
+final class HardwareWatchdog {
+    private let state = OSAllocatedUnfairLock(initialState: (deadline: DispatchTime?.none, stopped: false))
+    private let wake = DispatchSemaphore(value: 0)
+    private let timeout: TimeInterval
+
+    init(timeout: TimeInterval = 10, onTimeout: @escaping @Sendable () -> Void = {
+        Logger(subsystem: FanitoService.helperBundleID, category: "driver").fault("SMC call exceeded 10 seconds")
+        _exit(EXIT_FAILURE)
+    }) {
+        self.timeout = timeout
+        Thread.detachNewThread { [state, wake] in
+            Thread.current.name = "Fanito SMC watchdog"
+            while true {
+                let current = state.withLock { $0 }
+                if current.stopped { return }
+                if wake.wait(timeout: current.deadline ?? .distantFuture) == .timedOut {
+                    let expired = state.withLock { state in
+                        guard let end = state.deadline, end <= .now() else { return false }
+                        state.deadline = nil
+                        return true
+                    }
+                    if expired { onTimeout() }
+                }
+            }
+        }
+    }
+
+    deinit {
+        state.withLock { $0.stopped = true }
+        wake.signal()
+    }
+
+    func monitor<Result>(_ body: () throws -> Result) rethrows -> Result {
+        state.withLock { $0.deadline = .now() + timeout }
+        wake.signal()
+        defer {
+            state.withLock { $0.deadline = nil }
+            wake.signal()
+        }
+        return try body()
+    }
+}
+
 final class AppleSMCKeyStore: SMCKeyStore {
-    init() throws {
-        let result = fanito_smc_open()
+    private let watchdog = HardwareWatchdog()
+    private let abort: UnlockAbort
+
+    init(abort: UnlockAbort) throws {
+        self.abort = abort
+        let result = watchdog.monitor(fanito_smc_open)
         guard result == 0 else { throw FanHardwareError.unavailable(result) }
     }
 
     deinit {
-        fanito_smc_close()
+        watchdog.monitor(fanito_smc_close)
     }
 
     func read(_ name: String) throws -> FanitoSMCValue {
         var value = FanitoSMCValue()
-        let result = Self.reconnecting({ fanito_smc_read(Self.key(name), &value) }, reopen: fanito_smc_reopen)
+        let result = Self.reconnecting({ watchdog.monitor { fanito_smc_read(Self.key(name), &value) } },
+                                       reopen: { watchdog.monitor(fanito_smc_reopen) })
         guard result == 0 else { throw FanHardwareError.operation(name, result) }
         return value
     }
 
     func write(_ name: String, _ value: FanitoSMCValue) throws {
         var value = value
-        let result = Self.reconnecting({ fanito_smc_write(Self.key(name), &value) }, reopen: fanito_smc_reopen)
+        let result = Self.reconnecting({ watchdog.monitor { fanito_smc_write(Self.key(name), &value) } },
+                                       reopen: { watchdog.monitor(fanito_smc_reopen) },
+                                       allowRetry: { !abort.isSet })
         guard result == 0 else { throw FanHardwareError.operation(name, result) }
     }
 
     /// 服务整个生命周期只用一个连接。AppleSMC 把它断开后，之后每次调用都会同样失败，
     /// 所以重开一次再重试。读和风扇写都是幂等的。
-    static func reconnecting(_ call: () -> Int32, reopen: () -> Int32) -> Int32 {
+    static func reconnecting(_ call: () -> Int32, reopen: () -> Int32, allowRetry: () -> Bool = { true }) -> Int32 {
         let result = call()
-        guard isConnectionLost(result), reopen() == 0 else { return result }
+        guard isConnectionLost(result), reopen() == 0, allowRetry() else { return result }
         return call()
     }
 
@@ -140,43 +192,24 @@ final class AppleSMCKeyStore: SMCKeyStore {
 }
 
 /// 线程安全的「中止解锁」标志：睡眠前、或有交还请求在排队时由别的线程置位，解锁轮询每次循环检查。
-final class UnlockAbort: @unchecked Sendable {
-    private let lock = NSLock()
-    private var sleeping = false
-    /// 已收到、还没开始执行的交还请求数。
-    private var pendingHandBacks = 0
+final class UnlockAbort: Sendable {
+    private let state = Mutex((sleeping: false, pending: 0))
 
-    var isSet: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return sleeping || pendingHandBacks > 0
-    }
+    var isSet: Bool { state.withLock { $0.sleeping || $0.pending > 0 } }
 
-    func set(_ value: Bool) {
-        lock.lock(); sleeping = value; lock.unlock()
-    }
+    func set(_ value: Bool) { state.withLock { $0.sleeping = value } }
 
-    func beginHandBack() {
-        lock.lock(); pendingHandBacks += 1; lock.unlock()
-    }
+    func beginHandBack() { state.withLock { $0.pending += 1 } }
 
-    func endHandBack() {
-        lock.lock(); pendingHandBacks = max(0, pendingHandBacks - 1); lock.unlock()
-    }
+    func endHandBack() { state.withLock { $0.pending = max(0, $0.pending - 1) } }
 }
 
 /// 驱动用的时钟：解锁和交还都要等 SMC 异步生效，测试里换成虚拟时间就不用真等。
-struct DriverClock {
-    var now: () -> Date
-    var sleep: (TimeInterval) -> Void
+struct DriverClock: Sendable {
+    var now: @Sendable () -> TimeInterval
+    var sleep: @Sendable (TimeInterval) -> Void
 
-    static let system = DriverClock(now: { Date() }, sleep: { Thread.sleep(forTimeInterval: $0) })
-}
-
-/// 一个风扇写入前需要的硬件参数。
-struct HardwareFanLimits {
-    let index: Int
-    let minimum: Float
-    let maximum: Float
+    static let system = DriverClock(now: { ProcessInfo.processInfo.systemUptime }, sleep: { Thread.sleep(forTimeInterval: $0) })
 }
 
 /// 仅 root 可用的风扇控制。
@@ -184,14 +217,6 @@ struct HardwareFanLimits {
 /// 模式键探测、Float32 编码和 Ftst 解锁重试按业内已验证的做法实现。
 final class FanHardwareDriver {
     private static let log = Logger(subsystem: FanitoService.helperBundleID, category: "driver")
-
-    /// 这台 Mac 切换风扇「系统 / 手动」控制的方式。
-    private enum ModeControl: Equatable {
-        /// Apple 芯片和较新的 Intel：每个风扇一个模式字节（`F0Md` / `F0md`）。
-        case perFan(String)
-        /// 较老的 Intel：`FS! ` 是位掩码，第 N 位为 1 表示第 N 个风扇强制手动。
-        case forceMask
-    }
 
     /// 等待 `Ftst` 解锁风扇模式键、等交还读回的时间。
     struct UnlockTiming {
@@ -210,25 +235,18 @@ final class FanHardwareDriver {
         )
     }
 
-    static let forceMaskKey = "FS! "
-    private static let perFanFormats = ["F%dmd", "F%dMd"]
     private let store: SMCKeyStore
     private let unlockTiming: UnlockTiming
     private let clock: DriverClock
-    /// 驱动打开时探测，常常是唤醒后几秒、SMC 还很慢的时候。只保留找到的键；
-    /// 探测失败会在下一次请求时重试，不会一直坏到服务重启。
-    private var probedModeControl: ModeControl?
-    private var probedForceTest = false
     /// 本进程内已确认：`Ftst` 写入被 SMC 拒绝，但直写模式键能保持手动。之后不再写 `Ftst`，也不再等稳定期。
     private var forceTestRejection: FanHardwareError?
-    private static let rejectionLogged = OSAllocatedUnfairLock(initialState: false)
 
     private let abort: UnlockAbort
     /// 驱动内部的写入回滚也可能完成交还，所有退出路径共用这一份状态。
     private(set) var needsAutomaticRestore = false
 
     convenience init(abort: UnlockAbort = UnlockAbort()) throws {
-        try self.init(store: AppleSMCKeyStore(), abort: abort)
+        try self.init(store: AppleSMCKeyStore(abort: abort), abort: abort)
     }
 
     init(store: SMCKeyStore, unlockTiming: UnlockTiming = .hardware, clock: DriverClock = .system,
@@ -237,414 +255,414 @@ final class FanHardwareDriver {
         self.unlockTiming = unlockTiming
         self.clock = clock
         self.abort = abort
-        probedModeControl = try? FanHardwareDriver.detectModeControl(in: store)
-        _ = probeForceTest()
-    }
-
-    /// 只有 SMC 明确说所有模式键都不存在时才返回 nil；其他读取失败都会抛出，
-    /// 这样一次慢回答不会被当成永久限制。
-    private func modeControl() throws -> ModeControl? {
-        if let probedModeControl { return probedModeControl }
-        probedModeControl = try Self.detectModeControl(in: store)
-        return probedModeControl
-    }
-
-    /// 反复读 `Ftst`，直到找到过一次为止。M3 / M4 需要它解锁，是否需要由运行时探测决定。
-    private func probeForceTest() -> Bool {
-        if !probedForceTest {
-            probedForceTest = (try? store.read("Ftst")) != nil
-        }
-        return probedForceTest
     }
 
     deinit {
-        // 退出交还失败时，在关闭 SMC 连接前再试一次。
         if needsAutomaticRestore { try? restoreAutomatic() }
     }
 
+    private enum ModeControl: String, CaseIterable {
+        case lower = "F%dmd"
+        case upper = "F%dMd"
+        case mask = "FS! "
+
+        func key(_ index: Int) -> String {
+            self == .mask ? rawValue : String(format: rawValue, index)
+        }
+    }
+
+    private struct Target {
+        let index: Int
+        let rpm: Float
+        let encoded: FanitoSMCValue
+    }
+
+    private var capabilities: [String: KeyCapability] = [:]
+    private var mode: ModeControl?
+    private var owned = Set<Int>()
+    private(set) var confirmedTargets: [Int: Float] = [:]
+    private(set) var confirmedModes: [Int: Int] = [:]
+
+    private var checkHotspot: ((FanHardwareDriver) throws -> Void)?
+
+    private func checkControl() throws {
+        if abort.isSet { throw FanHardwareError.interrupted }
+        try checkHotspot?(self)
+        // 读取热点期间也可能收到断线或睡眠撤销。
+        if abort.isSet { throw FanHardwareError.interrupted }
+    }
+
+    private func read(_ key: String, stage: String = "preflight") throws -> FanitoSMCValue {
+        let value: FanitoSMCValue
+        do {
+            value = try store.read(key)
+        } catch FanHardwareError.operation(_, let code, _, _) {
+            throw FanHardwareError.operation(key, code, operation: "read", stage: stage)
+        }
+        let type = withUnsafeBytes(of: value.data_type.bigEndian) { String(decoding: $0, as: UTF8.self) }
+        guard SensorTables.current.acceptsFan(key: key, type: type, length: Int(value.data_size)) else {
+            throw FanHardwareError.invalidValue(key)
+        }
+        return value
+    }
+
+    /// 曾经存在的键突然消失，不足以证明已经交还。
+    private func probe(_ key: String, stage: String = "preflight") throws -> FanitoSMCValue? {
+        let prior = capabilities[key] ?? .unknown
+        do {
+            let value = try read(key, stage: stage)
+            capabilities[key] = .present
+            return value
+        } catch let error as FanHardwareError where error.isKeyNotFound && prior != .present {
+            capabilities[key] = .absent
+            return nil
+        } catch {
+            if prior != .present { capabilities[key] = .unknown }
+            throw error
+        }
+    }
+
+    private func write(_ key: String, value: FanitoSMCValue, stage: String) throws {
+        if stage != "restore" { try checkControl() }
+        do {
+            try store.write(key, value)
+        } catch FanHardwareError.operation(_, let code, _, _) {
+            throw FanHardwareError.operation(key, code, operation: "write", stage: stage)
+        }
+    }
+
+    private func writeByte(_ key: String, _ byte: UInt8, stage: String) throws {
+        var value = try read(key, stage: stage)
+        value.bytes.0 = byte
+        try write(key, value: value, stage: stage)
+    }
+
     private func fanCount() throws -> Int {
-        let countValue = try store.read("FNum")
-        let count = Int(Self.bytes(of: countValue).first ?? 0)
+        let count = Int(try read("FNum").bytes.0)
         guard (1...FanControlTiming.maximumFanCount).contains(count) else {
             throw FanHardwareError.invalidValue("FNum")
         }
         return count
     }
 
-    /// 读取指定风扇的最低 / 最高转速；序号超出风扇数量时抛错。
-    func limits(of indexes: [Int]) throws -> [HardwareFanLimits] {
-        let count = try fanCount()
-        return try indexes.map { index in
-            guard (0..<count).contains(index) else { throw FanHardwareError.invalidValue("F\(index)Mn") }
-            return HardwareFanLimits(
-                index: index,
-                minimum: try readFloat("F\(index)Mn"),
-                maximum: try readFloat("F\(index)Mx")
-            )
+    private func discoverMode() throws -> ModeControl? {
+        for path in ModeControl.allCases {
+            if try probe(path.key(0)) != nil { return path }
         }
+        return nil
     }
 
-    /// 按风扇下发目标转速：每个风扇切到手动并写入（限制在它自己的最低 / 最高转速内）。
-    /// 必须覆盖 SMC 报告的全部风扇：App 那边某个风扇读数缺了时，只接管另一个会被当成整机在控制。
-    func setTargets(_ rpmByFan: [Int: Float]) throws {
+    private static func rpm(_ value: FanitoSMCValue, key: String) throws -> Float {
+        let rpm: Float
+        if value.data_size == 2 {
+            rpm = Float(UInt16(value.bytes.0) << 8 | UInt16(value.bytes.1)) / 4
+        } else {
+            rpm = withUnsafeBytes(of: value.bytes) { $0.loadUnaligned(as: Float.self) }
+        }
+        guard rpm.isFinite, rpm >= 0, rpm < 100_000 else { throw FanHardwareError.invalidValue(key) }
+        return rpm
+    }
+
+    private func readRPM(_ key: String, stage: String = "preflight") throws -> Float {
+        try Self.rpm(read(key, stage: stage), key: key)
+    }
+
+    private func preflight(_ index: Int, requested: Float) throws -> Target {
+        let low = try readRPM("F\(index)Mn")
+        let high = try readRPM("F\(index)Mx")
+        let key = "F\(index)Tg"
+        var value = try read(key)
+        _ = try Self.rpm(value, key: key)
+        guard low < high, requested.isFinite, requested >= 0 else {
+            throw FanHardwareError.invalidValue("F\(index)Mn")
+        }
+        var rpm = min(max(requested, low), high)
+        if value.data_size == 2 {
+            guard high <= Float(UInt16.max) / 4 else { throw FanHardwareError.invalidValue(key) }
+            let lower = (low * 4).rounded(.up)
+            let upper = (high * 4).rounded(.down)
+            guard lower <= upper else { throw FanHardwareError.invalidValue(key) }
+            let raw = UInt16(min(max((rpm * 4).rounded(), lower), upper))
+            value.bytes.0 = UInt8(raw >> 8)
+            value.bytes.1 = UInt8(truncatingIfNeeded: raw)
+            rpm = Float(raw) / 4
+        } else {
+            withUnsafeMutableBytes(of: &value.bytes) { $0.storeBytes(of: rpm, as: Float.self) }
+        }
+        return Target(index: index, rpm: rpm, encoded: value)
+    }
+
+    func setTargets(
+        _ rpmByFan: [Int: Float],
+        beforeWrite: (_ mode: String, _ targets: [Int: Float]) throws -> Void = { _, _ in },
+        checkHotspot: ((FanHardwareDriver) throws -> Void)? = nil
+    ) throws {
+        self.checkHotspot = checkHotspot
+        defer { self.checkHotspot = nil }
+        try checkControl()
         let count = try fanCount()
-        guard Set(rpmByFan.keys) == Set(0..<count) else {
+        let indexes = Set(0..<count)
+        guard Set(rpmByFan.keys) == indexes else {
             throw FanHardwareError.incompleteFanSet(expected: count, received: rpmByFan.count)
         }
-        let limits = try limits(of: rpmByFan.keys.sorted())
+        guard let path = try discoverMode() else { throw FanHardwareError.modeKeyMissing }
+        if needsAutomaticRestore, mode != path || owned != indexes { throw FanHardwareError.modeKeyMissing }
+        if path != .mask {
+            for index in 1..<count { _ = try read(path.key(index)) }
+        }
+        let hasForceTest = try probe("Ftst") != nil
+        let batch = try rpmByFan.sorted { $0.key < $1.key }.map { try preflight($0.key, requested: $0.value) }
+        try checkControl()
+        try beforeWrite(path.rawValue, Dictionary(uniqueKeysWithValues: batch.map { ($0.index, $0.rpm) }))
+        mode = path
+        owned = indexes
+        confirmedTargets = [:]
+        confirmedModes = [:]
         needsAutomaticRestore = true
         do {
-            for fan in limits {
-                let rpm = rpmByFan[fan.index] ?? fan.minimum
-                try enableManualMode(fan: fan.index)
-                try writeFloat("F\(fan.index)Tg", value: min(max(rpm, fan.minimum), fan.maximum))
+            if path == .mask { try acquireMask(indexes) }
+            for target in batch {
+                try checkControl()
+                if path != .mask {
+                    try enableManualMode(fan: target.index, key: path.key(target.index), hasForceTest: hasForceTest)
+                }
+                try write("F\(target.index)Tg", value: target.encoded, stage: "target")
             }
+            try confirm(batch, path: path)
         } catch {
-            // 多个风扇只切了一半不安全，整机回滚；回滚失败也记下来，App 会接着请求交还
             do {
                 try restoreAutomatic()
             } catch let rollback {
-                Self.log.error("Rollback after a failed write did not finish: \(rollback.localizedDescription, privacy: .public)")
+                Self.log.error("Rollback failed: \(rollback.localizedDescription, privacy: .public)")
             }
             throw error
         }
     }
 
-    /// 交还 macOS：写模式 0、清掉 Ftst，再轮询读回，确认每个风扇都退出了手动才算成功。
-    /// SMC 的切换是异步的，写完立刻读回仍是手动，不能据此判失败（以前就因此每次都报交还失败）。
-    /// 成败以最终读回的硬件状态为准：中途某次写入出错、但读回已确认交还时不算失败，写入的错误只用来说明没交还的原因。
-    func restoreAutomatic() throws {
-        // 新进程也可能受托交还上次遗留的手动状态。确认读回之前保留兜底。
-        needsAutomaticRestore = true
-        let count = try fanCount()
+    /// 以同一轮读回为准，避免最后一扇解锁时第一扇已被系统收回。
+    private func confirm(_ batch: [Target], path: ModeControl) throws {
+        let deadline = clock.now() + unlockTiming.releaseDeadline
+        while true {
+            try checkControl()
+            var mismatch: String?
+            for target in batch {
+                let index = target.index
+                let key = "F\(index)Tg"
+                let actual = try read(key, stage: "target")
+                let rpm = try Self.rpm(actual, key: key)
+                let mode = try readMode(path, index: index, stage: "mode")
+                confirmedModes[index] = mode
+                confirmedTargets[index] = rpm
+                if actual.data_type != target.encoded.data_type || rpm != target.rpm { mismatch = key }
+                if mode != 1 { mismatch = path.key(index) }
+            }
+            try checkControl()
+            guard let mismatch else { return }
+            guard clock.now() < deadline else { throw FanHardwareError.invalidValue(mismatch) }
+            clock.sleep(unlockTiming.pollInterval)
+        }
+    }
 
-        var probeError: Error?
-        let (modes, modesAreGuessed) = restorableModes(&probeError)
-        // Intel 老机型：释放 FS! 强制位
-        var maskWriteError: Error?
-        if modes.contains(.forceMask) {
-            do {
-                try writeBytes(Self.forceMaskKey, bytes: [0, 0])
-            } catch {
-                if !modesAreGuessed { maskWriteError = error }
+    private static func mask(_ value: FanitoSMCValue) -> UInt32 {
+        withUnsafeBytes(of: value.bytes) { bytes in
+            bytes.prefix(Int(value.data_size)).reduce(0) { ($0 << 8) | UInt32($1) }
+        }
+    }
+
+    private func updateMask(_ indexes: Set<Int>, manual: Bool) throws {
+        let stage = manual ? "mode" : "restore"
+        let key = ModeControl.mask.rawValue
+        var value = try read(key, stage: stage)
+        let bits = indexes.reduce(UInt32(0)) { $0 | (1 << $1) }
+        let mask = Self.mask(value)
+        let updated = manual ? mask | bits : mask & ~bits
+        let width = Int(value.data_size)
+        withUnsafeMutableBytes(of: &value.bytes) { bytes in
+            for offset in 0..<width {
+                bytes[offset] = UInt8(truncatingIfNeeded: updated >> ((width - offset - 1) * 8))
             }
         }
-        var writeErrors: [Int: Error] = [:]
-        for index in 0..<count {
-            if let error = clearPerFanModes(of: index, in: modes) { writeErrors[index] = error }
+        try write(key, value: value, stage: stage)
+    }
+
+    private func acquireMask(_ indexes: Set<Int>) throws {
+        let deadline = clock.now() + unlockTiming.deadline
+        let bits = indexes.reduce(UInt32(0)) { $0 | (1 << $1) }
+        repeat {
+            try updateMask(indexes, manual: true)
+            let retry = min(deadline, clock.now() + unlockTiming.releaseDeadline)
+            repeat {
+                try checkControl()
+                if Self.mask(try read(ModeControl.mask.rawValue, stage: "mode")) & bits == bits { return }
+                clock.sleep(unlockTiming.pollInterval)
+            } while clock.now() < retry
+        } while clock.now() < deadline
+        throw FanHardwareError.invalidValue(ModeControl.mask.rawValue)
+    }
+
+    private func readMode(_ path: ModeControl, index: Int, stage: String) throws -> Int {
+        let value = try read(path.key(index), stage: stage)
+        if path == .mask { return Int((Self.mask(value) >> index) & 1) }
+        return Int(value.bytes.0)
+    }
+
+    func protectionReading(fan index: Int) -> FanObservation {
+        let mode = (mode ?? (try? discoverMode())).flatMap { try? readMode($0, index: index, stage: "mode") }
+        return FanObservation(mode: mode, target: try? readRPM("F\(index)Tg"), actual: try? readRPM("F\(index)Ac"))
+    }
+
+    func protectionValue(_ key: String) -> FanitoSMCValue? {
+        try? store.read(key)
+    }
+
+    /// 交还按启动记录里的集合和路径执行，不能把其他持有者的位一起清掉。
+    func restoreAutomatic(owned: Set<Int>, mode: String) throws {
+        guard let path = ModeControl(rawValue: mode), !owned.isEmpty,
+              owned.allSatisfy({ (0..<FanControlTiming.maximumFanCount).contains($0) }) else {
+            throw FanHardwareError.modeKeyMissing
         }
-        // Ftst 还置位时 macOS 不会接管，也可能拒绝写回 0
-        var forceTestWriteError: Error?
-        if probeForceTest() {
-            do { try writeBytes("Ftst", bytes: [0]) } catch { forceTestWriteError = error }
+        self.mode = path
+        self.owned = owned
+        try restoreAutomatic()
+    }
+
+    func restoreAutomatic() throws {
+        needsAutomaticRestore = true
+        confirmedModes = [:]
+        if owned.isEmpty { owned = Set(0..<(try fanCount())) }
+        if mode == nil { mode = try discoverMode() }
+        let path = mode
+        var errors = [Int: Error]()
+        var forceError: Error?
+        var pending = owned
+        for attempt in 0..<2 {
+            if attempt > 0 { clock.sleep(unlockTiming.settle) }
+            if let path {
+                if path == .mask {
+                    do { try updateMask(pending, manual: false) } catch {
+                        for index in pending { errors[index] = error }
+                    }
+                } else {
+                    for index in pending.sorted() {
+                        do { try writeByte(path.key(index), 0, stage: "restore") }
+                        catch { errors[index] = error }
+                    }
+                }
+            }
+            if attempt == 0 {
+                do {
+                    if try probe("Ftst", stage: "restore") != nil {
+                        try writeByte("Ftst", 0, stage: "restore")
+                    }
+                } catch { forceError = error }
+            }
+            guard let path else { break }
+            let deadline = clock.now() + unlockTiming.releaseDeadline
+            repeat {
+                for index in pending.sorted() {
+                    do {
+                        let value = try readMode(path, index: index, stage: "restore")
+                        confirmedModes[index] = value
+                        if value == 0 || value == 3 { pending.remove(index) }
+                    } catch {
+                        confirmedModes[index] = nil
+                        errors[index] = error
+                    }
+                }
+                if pending.isEmpty || clock.now() >= deadline { break }
+                clock.sleep(unlockTiming.pollInterval)
+            } while true
+            if pending.isEmpty { break }
         }
-        var stillManual = waitForRelease(of: Array(0..<count), modes: modes)
-        // 写 0 被拒或被悄悄忽略的风扇：Ftst 已经清掉，再写一次 0 再等一轮
-        if !stillManual.isEmpty {
-            clock.sleep(unlockTiming.settle)
-            for index in stillManual { _ = clearPerFanModes(of: index, in: modes) }
-            stillManual = waitForRelease(of: stillManual, modes: modes)
-        }
-        // 只给确认退出手动的风扇清目标；还在手动的保持原目标，绝不压到最低或清零，否则热的时候风扇不转。
-        // 已退出手动的风扇目标由 macOS 自己改写（实测交还后读到 macOS 写的 1350 / 1458），清不掉不算交还失败
-        for index in 0..<count where !stillManual.contains(index) {
-            do {
-                try writeFloat("F\(index)Tg", value: 0)
-            } catch {
-                Self.log.error("Clearing fan \(index) target after hand-back failed: \(error.localizedDescription, privacy: .public)")
+
+        // Ftst 和模式均已读回，才允许清对应目标。否则风扇仍可能处于手动。
+        if capabilities["Ftst"] != .absent {
+            let deadline = clock.now() + unlockTiming.releaseDeadline
+            while (try? read("Ftst", stage: "restore").bytes.0) != 0 {
+                if clock.now() >= deadline { throw forceError ?? FanHardwareError.forceTestStuck }
+                clock.sleep(unlockTiming.pollInterval)
             }
         }
-        var errors = FirstError()
-        for index in stillManual {
-            Self.log.error("Fan \(index) stayed in manual mode after hand-back; keeping its target")
-            errors.note(writeErrors[index] ?? maskWriteError ?? FanHardwareError.handBackRefused(index))
+        if path == nil {
+            guard capabilities["Ftst"] == .present else { throw FanHardwareError.modeKeyMissing }
+        } else {
+            for index in owned.subtracting(pending).sorted() {
+                let key = "F\(index)Tg"
+                do {
+                    var value = try read(key, stage: "restore")
+                    withUnsafeMutableBytes(of: &value.bytes) { _ = $0.initializeMemory(as: UInt8.self, repeating: 0) }
+                    try write(key, value: value, stage: "restore")
+                } catch {
+                    Self.log.error("Could not clear target for released fan \(index)")
+                }
+            }
+            if let index = pending.min() { throw errors[index] ?? FanHardwareError.handBackRefused(index) }
         }
-        // Ftst 的清除也是异步生效的：读回 0 之前接着来的接管会看到 1 而跳过解锁，随后又被 macOS 收回
-        if probeForceTest(), !waitForForceTestCleared() {
-            Self.log.error("Ftst stayed set after hand-back")
-            errors.note(forceTestWriteError ?? FanHardwareError.forceTestStuck)
-        }
-        // 模式键是猜的又没能确认交还时，把探测失败的原因一起报出去
-        if !stillManual.isEmpty, let probeError { errors.note(probeError) }
-        if let error = errors.first { throw error }
+        mode = nil
+        owned = []
         needsAutomaticRestore = false
     }
 
-    /// 轮询读回 Ftst，到期限前变成 0 返回 true。
-    private func waitForForceTestCleared() -> Bool {
-        let deadline = clock.now().addingTimeInterval(unlockTiming.releaseDeadline)
-        while true {
-            if readByte("Ftst") == 0 { return true }
-            if clock.now() >= deadline { return false }
-            clock.sleep(unlockTiming.pollInterval)
-        }
-    }
-
-    /// 轮询读回，返回到期限仍没退出手动的风扇。
-    private func waitForRelease(of fans: [Int], modes: [ModeControl]) -> [Int] {
-        var pending = fans
-        let deadline = clock.now().addingTimeInterval(unlockTiming.releaseDeadline)
-        while true {
-            pending = pending.filter { !exitedManual(fan: $0, modes: modes) }
-            if pending.isEmpty || clock.now() >= deadline { return pending }
-            clock.sleep(unlockTiming.pollInterval)
-        }
-    }
-
-    /// 记下第一个没交还的原因。
-    private struct FirstError {
-        private(set) var first: Error?
-
-        mutating func note(_ error: Error) {
-            if first == nil { first = error }
-        }
-    }
-
-    /// 探测到的模式控制方式；探测失败时返回所有可能的键，
-    /// 这台 Mac 没有的键写入会无害地失败，也不上报。
-    private func restorableModes(_ probeError: inout Error?) -> (modes: [ModeControl], guessed: Bool) {
-        do {
-            return (try modeControl().map { [$0] } ?? [], false)
-        } catch {
-            probeError = error
-            return (Self.perFanFormats.map(ModeControl.perFan) + [.forceMask], true)
-        }
-    }
-
-    /// 读回确认这个风扇已不在手动：模式键是 0 或 3，或 `FS!` 的对应位已清。
-    /// 一个键都读不到时无法确认，按未退出处理；这台机器本来就没有模式键时没有手动可退。
-    private func exitedManual(fan index: Int, modes: [ModeControl]) -> Bool {
-        if modes.isEmpty { return true }
-        var sawKey = false
-        for mode in modes {
-            switch mode {
-            case .perFan(let format):
-                guard let value = try? store.read(String(format: format, index)) else { continue }
-                sawKey = true
-                if !Self.macOSHoldsFan(mode: Self.bytes(of: value).first) { return false }
-            case .forceMask:
-                guard let value = try? store.read(Self.forceMaskKey) else { continue }
-                sawKey = true
-                if Self.forceMask(from: value) & (1 << UInt16(index)) != 0 { return false }
-            }
-        }
-        return sawKey
-    }
-
-    /// 给每个风扇的模式键写 0，返回最后一次被拒绝的错误。
-    private func clearPerFanModes(of index: Int, in modes: [ModeControl]) -> Error? {
-        var refusal: Error?
-        for case .perFan(let format) in modes {
-            do {
-                try writeBytes(String(format: format, index), bytes: [0])
-            } catch {
-                refusal = error
-            }
-        }
-        return refusal
-    }
-
-    /// 模式 0 是自动；模式 3 是 Apple 芯片上 macOS 持有风扇时的系统状态；
-    /// 模式 1 是手动，模式 2 是旧机型的强制值，都不算已交还。
-    private static func macOSHoldsFan(mode: UInt8?) -> Bool {
-        mode == 0 || mode == 3
-    }
-
-    /// 把风扇切到手动。有 Ftst 的机器（Apple 芯片）上，Ftst 没置位时写手动会先被接受，
-    /// 约 2 秒后又被 macOS 收回（模式 3），风扇不跟目标走；所以只有 Ftst 已是 1、读回也是手动才算成功，
-    /// 否则先置位 Ftst，再轮询写入直到读回是手动。
-    private func enableManualMode(fan index: Int) throws {
-        guard let modeControl = try self.modeControl() else { throw FanHardwareError.modeKeyMissing }
-        if case .forceMask = modeControl {
-            try setMode(fan: index, manual: true)
-            return
-        }
-        let key = modeKey(index, in: modeControl) ?? ""
-        guard probeForceTest() else {
-            // 没有 Ftst 的机器：写入的真实 SMC 错误原样报给 App（0x10082 等才识别得出被锁定）
-            try writeBytes(key, bytes: [1])
+    /// Ftst 写入后存在解锁过渡；已置位时不能重复写，否则会重新开始计时。
+    private func enableManualMode(fan index: Int, key: String, hasForceTest: Bool) throws {
+        guard hasForceTest else {
+            try writeByte(key, 1, stage: "mode")
             return
         }
         if let rejection = forceTestRejection {
-            // 模式键读回仍是手动就直接用；被收回或已交还才重新直写并观察稳定期
-            if readByte(key) == 1 { return }
+            if try read(key, stage: "mode").bytes.0 == 1 { return }
             guard try holdsManualMode(key: key) else {
                 forceTestRejection = nil
                 throw rejection
             }
             return
         }
-        if readByte("Ftst") == 1, (try? writeBytes(key, bytes: [1])) != nil, readByte(key) == 1 {
-            return
-        }
-
-        let unlockStart = clock.now()
-        // 前一个风扇已经置位过就不再写：重复置位可能让 SMC 的解锁过渡重新开始
-        if readByte("Ftst") != 1 {
+        if try read("Ftst", stage: "mode").bytes.0 != 1 {
             do {
-                try writeBytes("Ftst", bytes: [1])
+                try writeByte("Ftst", 1, stage: "mode")
             } catch let error as FanHardwareError where error.isSMCRejection {
-                // 这代 SMC 不让写 Ftst：只能直写模式键，并确认它不会像 Ftst=0 时那样被收回
-                let firstTime = Self.rejectionLogged.withLock { logged in
-                    defer { logged = true }
-                    return !logged
-                }
-                if firstTime {
-                    Self.log.notice("Ftst write was rejected by the SMC; trying a direct manual mode write for fan \(index)")
-                }
-                guard try holdsManualMode(key: key) else { throw error }
+                guard case .operation(_, _, "write", _) = error, try holdsManualMode(key: key) else { throw error }
                 forceTestRejection = error
+                Self.log.notice("Ftst refused; confirmed direct manual mode")
                 return
             }
             clock.sleep(unlockTiming.settle)
         }
 
-        let deadline = clock.now().addingTimeInterval(unlockTiming.deadline)
+        let deadline = clock.now() + unlockTiming.deadline
+        var lastRejection: FanHardwareError?
         while clock.now() < deadline {
-            // 要睡眠或有交还在排队：马上放弃，让交还先执行
-            if abort.isSet { throw FanHardwareError.interrupted }
-            // Ftst 的置位也是异步生效的：读回 1 之前写进去的手动会被接受，约 2 秒后又被 macOS 收回
-            if readByte("Ftst") == 1, (try? writeBytes(key, bytes: [1])) != nil, readByte(key) == 1 {
-                let elapsed = clock.now().timeIntervalSince(unlockStart)
-                Self.log.notice("Fan \(index) manual mode needed Ftst unlock: \(elapsed, format: .fixed(precision: 2))s")
-                return
+            try checkControl()
+            if try read("Ftst", stage: "mode").bytes.0 == 1 {
+                do {
+                    try writeByte(key, 1, stage: "mode")
+                    if try read(key, stage: "mode").bytes.0 == 1 { return }
+                    lastRejection = nil
+                } catch let error as FanHardwareError where error.isSMCRejection {
+                    guard case .operation(_, _, "write", _) = error else { throw error }
+                    lastRejection = error
+                }
             }
             clock.sleep(unlockTiming.pollInterval)
         }
-        Self.log.error("Fan \(index) manual mode unlock timed out")
-        throw FanHardwareError.unlockTimeout(index)
+        throw lastRejection ?? FanHardwareError.unlockTimeout(index)
     }
 
-    /// 直写模式键为手动，读回确认后再观察一个稳定期，期间一直是手动才算成功。
+    /// 只在明确拒绝写 Ftst 时直写模式键，必须连续保持手动整个观察期。
     private func holdsManualMode(key: String) throws -> Bool {
-        // 模式键自己的写入错误要原样抛出，不能被当成 Ftst 的问题
-        try writeBytes(key, bytes: [1])
-        // 模式写入是异步生效的：先限时轮询到读回手动，再开始稳定期计时
-        let deadline = clock.now().addingTimeInterval(unlockTiming.deadline)
-        while readByte(key) != 1 {
-            if abort.isSet { throw FanHardwareError.interrupted }
+        try writeByte(key, 1, stage: "mode")
+        let deadline = clock.now() + unlockTiming.deadline
+        while try read(key, stage: "mode").bytes.0 != 1 {
+            try checkControl()
             guard clock.now() < deadline else { return false }
             clock.sleep(unlockTiming.pollInterval)
         }
-        let end = clock.now().addingTimeInterval(unlockTiming.manualHold)
+        let end = clock.now() + unlockTiming.manualHold
         while clock.now() < end {
-            if abort.isSet { throw FanHardwareError.interrupted }
+            try checkControl()
             clock.sleep(unlockTiming.pollInterval)
-            if readByte(key) != 1 { return false }
+            if try read(key, stage: "mode").bytes.0 != 1 { return false }
         }
         return true
-    }
-
-    /// 读一个单字节键；读不到为 nil。
-    private func readByte(_ key: String) -> UInt8? {
-        (try? store.read(key)).flatMap { Self.bytes(of: $0).first }
-    }
-
-    private func modeKey(_ index: Int, in modeControl: ModeControl?) -> String? {
-        guard case .perFan(let format) = modeControl else { return nil }
-        return String(format: format, index)
-    }
-
-    private func setMode(fan index: Int, manual: Bool) throws {
-        let modeControl = try self.modeControl()
-        switch modeControl {
-        case .perFan:
-            try writeBytes(modeKey(index, in: modeControl) ?? "", bytes: [manual ? 1 : 0])
-        case .forceMask:
-            var mask = Self.forceMask(from: try store.read(Self.forceMaskKey))
-            let bit = UInt16(1) << UInt16(index)
-            mask = manual ? (mask | bit) : (mask & ~bit)
-            try writeBytes(Self.forceMaskKey, bytes: [UInt8(mask >> 8), UInt8(mask & 0xff)])
-        case nil:
-            throw FanHardwareError.modeKeyMissing
-        }
-    }
-
-    private static func forceMask(from value: FanitoSMCValue) -> UInt16 {
-        let raw = bytes(of: value)
-        guard raw.count >= 2 else { return UInt16(raw.first ?? 0) }
-        return UInt16(raw[0]) << 8 | UInt16(raw[1])
-    }
-
-    /// SMC 说所有候选键都不存在时返回 nil；其他失败原样抛出，
-    /// 因为它们说明不了键存不存在。
-    private static func detectModeControl(in store: SMCKeyStore) throws -> ModeControl? {
-        var unanswered: Error?
-        func exists(_ key: String) -> Bool {
-            do {
-                _ = try store.read(key)
-                return true
-            } catch {
-                if (error as? FanHardwareError)?.isKeyNotFound != true, unanswered == nil { unanswered = error }
-                return false
-            }
-        }
-        for format in perFanFormats where exists(String(format: format, 0)) {
-            return .perFan(format)
-        }
-        if exists(forceMaskKey) {
-            return .forceMask
-        }
-        if let unanswered {
-            log.error("Fan mode key probe failed; will probe again: \(unanswered.localizedDescription, privacy: .public)")
-            throw unanswered
-        }
-        log.error("No fan mode key (F0md/F0Md/FS!) found in SMC")
-        return nil
-    }
-
-    private static func bytes(of value: FanitoSMCValue) -> [UInt8] {
-        withUnsafeBytes(of: value.bytes) {
-            Array($0.prefix(Int(min(value.data_size, 32))))
-        }
-    }
-
-    /// 读 `flt `（4 字节，原生字节序）或 `fpe2`（2 字节定点，2 位小数）。
-    private func readFloat(_ name: String) throws -> Float {
-        let value = try store.read(name)
-        let raw = Self.bytes(of: value)
-        if value.data_size == 4, raw.count >= 4 {
-            return raw.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
-        }
-        if value.data_size == 2, raw.count >= 2 {
-            return Float(UInt16(raw[0]) << 8 | UInt16(raw[1])) / 4
-        }
-        throw FanHardwareError.invalidValue(name)
-    }
-
-    private func writeFloat(_ name: String, value: Float) throws {
-        // 读到的 Mn / Mx 是垃圾值时不能进 UInt16(_:)，NaN 或溢出会直接崩。
-        guard value.isFinite, (0...16_383).contains(value) else { throw FanHardwareError.invalidValue(name) }
-        let metadata = try store.read(name)
-        let encoded: [UInt8]
-        if metadata.data_size == 4 {
-            encoded = withUnsafeBytes(of: value) { Array($0) }
-        } else if metadata.data_size == 2 {
-            let raw = UInt16(max(0, value) * 4)
-            encoded = [UInt8(raw >> 8), UInt8(raw & 0xff)]
-        } else {
-            throw FanHardwareError.invalidValue(name)
-        }
-        try write(name, metadata: metadata, bytes: encoded)
-    }
-
-    private func writeBytes(_ name: String, bytes: [UInt8]) throws {
-        let metadata = try store.read(name)
-        try write(name, metadata: metadata, bytes: bytes)
-    }
-
-    private func write(
-        _ name: String,
-        metadata: FanitoSMCValue,
-        bytes: [UInt8]
-    ) throws {
-        var value = metadata
-        withUnsafeMutableBytes(of: &value.bytes) { buffer in
-            buffer.initializeMemory(as: UInt8.self, repeating: 0)
-            for (index, byte) in bytes.prefix(Int(value.data_size)).enumerated() {
-                buffer[index] = byte
-            }
-        }
-        try store.write(name, value)
     }
 }

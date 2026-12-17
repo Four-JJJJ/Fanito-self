@@ -1,5 +1,51 @@
 import Foundation
 
+enum FanAggregation: String, Codable, CaseIterable, Sendable {
+    case average, hottest
+
+    func celsius(_ reading: TemperatureReading) -> Double {
+        self == .average ? reading.value : reading.maximum
+    }
+}
+
+struct FanCurveObservation: Sendable {
+    let celsius: Double
+    let stamp: SampleStamp
+    let source: String
+    let isEstimated: Bool
+    let deviceID: UInt64?
+    let overheating: Bool
+}
+
+/// 设备 ID 只在本次运行内有效。自动切换来源或重试不能替用户确认另一块盘。
+struct SSDControlBinding {
+    private var deviceID: UInt64?
+
+    mutating func accepts(_ observation: FanCurveObservation, explicit: Bool) -> Bool {
+        guard let id = observation.deviceID else { return true }
+        guard deviceID == nil || deviceID == id || explicit else { return false }
+        deviceID = id
+        return true
+    }
+}
+
+private extension ThermalFrame {
+    func eligible(_ reading: TemperatureReading?) -> TemperatureReading? {
+        guard let reading, reading.stamp.epoch == stamp.epoch,
+              reading.quality == .measured || reading.quality == .estimated else { return nil }
+        return reading
+    }
+
+    var internalSSD: TemperatureReading? {
+        guard let ssd = eligible(ssd), ssd.quality == .measured, ssd.deviceID != nil else { return nil }
+        return ssd
+    }
+
+    func hotterChip(_ aggregation: FanAggregation) -> TemperatureReading? {
+        [eligible(cpu), eligible(gpu)].compactMap { $0 }.max { aggregation.celsius($0) < aggregation.celsius($1) }
+    }
+}
+
 /// 温度读数：曲线 X 轴的输入，由每次采样的快照换算而来。
 struct FanTemperatureReading: Equatable, Sendable {
     var cpuCelsius: Double?
@@ -19,12 +65,13 @@ struct FanTemperatureReading: Equatable, Sendable {
         self.batteryCelsius = batteryCelsius
     }
 
-    init(snapshot: SystemSnapshot) {
+    init(snapshot: SystemSnapshot, aggregation: FanAggregation = .hottest) {
+        let frame = snapshot.thermalFrame
         self.init(
-            cpuCelsius: snapshot.power.cpuTemperatureCelsius,
-            gpuCelsius: snapshot.power.gpuTemperatureCelsius,
-            ssdCelsius: snapshot.driveHealth.temperatureIsStale ? nil : snapshot.driveHealth.temperatureCelsius,
-            batteryCelsius: snapshot.power.batteryTemperatureCelsius
+            cpuCelsius: frame.flatMap { $0.eligible($0.cpu) }.map(aggregation.celsius),
+            gpuCelsius: frame.flatMap { $0.eligible($0.gpu) }.map(aggregation.celsius),
+            ssdCelsius: frame?.internalSSD.map(aggregation.celsius),
+            batteryCelsius: frame.flatMap { $0.eligible($0.battery) }.map(aggregation.celsius)
         )
     }
 }
@@ -40,11 +87,11 @@ enum FanCurveSensor: String, Codable, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 
     /// 曲线编辑器可选的来源：只列出现在有读数的；已选中的来源始终保留，
-    /// 它没有读数时界面可以用 `hasReading(in:)` 标成「无读数」。还没有任何读数时只去掉电池。
+    /// 它没有读数时界面可以用 `hasReading(in:)` 标成「无读数」。
     static func selectable(reading: FanTemperatureReading?, current: FanCurveSensor) -> [FanCurveSensor] {
         allCases.filter { sensor in
             if sensor == current { return true }
-            guard let reading else { return sensor != .battery }
+            guard let reading else { return sensor != .battery && sensor != .ssd }
             return sensor.hasReading(in: reading)
         }
     }
@@ -102,10 +149,30 @@ struct FanCurveProfile: Codable, Equatable, Sendable {
 
     var sensor: FanCurveSensor
     var points: [FanCurvePoint]
+    var aggregation: FanAggregation
 
-    init(sensor: FanCurveSensor, points: [FanCurvePoint]) {
+    init(sensor: FanCurveSensor, points: [FanCurvePoint], aggregation: FanAggregation = .hottest) {
         self.sensor = sensor
         self.points = points
+        self.aggregation = aggregation
+    }
+
+    /// 选择值时同时取走这个来源的原始时戳，不能用最新热帧给旧 SSD 样本续期。
+    func observation(in frame: ThermalFrame) -> FanCurveObservation? {
+        let reading: TemperatureReading? = switch sensor {
+        case .cpu: frame.eligible(frame.cpu)
+        case .gpu: frame.eligible(frame.gpu)
+        case .maxChip: frame.hotterChip(aggregation)
+        case .battery: frame.eligible(frame.battery)
+        case .ssd: frame.internalSSD
+        }
+        guard let reading else { return nil }
+        let hot = (frame.hotterChip(.hottest)?.maximum ?? 0) >= 90 || (frame.pressure ?? .nominal) >= .moderate
+        return FanCurveObservation(
+            celsius: aggregation.celsius(reading), stamp: reading.stamp, source: reading.source,
+            isEstimated: reading.quality == .estimated, deviceID: sensor == .ssd ? reading.deviceID : nil,
+            overheating: hot
+        )
     }
 
     /// 曲线上的最高转速百分比。
@@ -214,12 +281,12 @@ struct FanCurveProfile: Codable, Equatable, Sendable {
             cleaned[index].celsius = max(cleaned[index + 1].celsius - 1, Self.minimumCelsius)
         }
 
-        return FanCurveProfile(sensor: sensor, points: cleaned)
+        return FanCurveProfile(sensor: sensor, points: cleaned, aggregation: aggregation)
     }
 
     /// 控制点的 UUID 每次生成都不同，比较曲线形状时只看温度和百分比。
     func hasSameShape(as other: FanCurveProfile) -> Bool {
-        guard sensor == other.sensor, points.count == other.points.count else { return false }
+        guard sensor == other.sensor, aggregation == other.aggregation, points.count == other.points.count else { return false }
         return zip(points, other.points).allSatisfy {
             $0.celsius == $1.celsius && $0.percent == $1.percent
         }

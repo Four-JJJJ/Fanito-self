@@ -48,9 +48,19 @@ static io_connect_t connection = IO_OBJECT_NULL;
 static pthread_mutex_t connection_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned int connection_users = 0;
 
+bool fanito_smc_valid_reply(size_t reply_size) {
+    return reply_size == sizeof(SMCParamStruct);
+}
+
+bool fanito_smc_valid_size(uint32_t data_size) {
+    return data_size > 0 && data_size <= sizeof(((FanitoSMCValue *)0)->bytes);
+}
+
 static kern_return_t smc_call(SMCParamStruct *input, SMCParamStruct *output) {
     size_t output_size = sizeof(*output);
-    return IOConnectCallStructMethod(connection, kSMCMethod, input, sizeof(*input), output, &output_size);
+    kern_return_t result = IOConnectCallStructMethod(connection, kSMCMethod, input, sizeof(*input), output, &output_size);
+    if (result == KERN_SUCCESS && !fanito_smc_valid_reply(output_size)) return kIOReturnUnderrun;
+    return result;
 }
 
 // 调用方持有 connection_lock。
@@ -103,21 +113,24 @@ int fanito_smc_read(uint32_t key, FanitoSMCValue *value) {
     kern_return_t result = smc_call(&input, &output);
     if (result != KERN_SUCCESS) return result;
     if (output.result != 0) return 0x10000 | output.result;
+    if (!fanito_smc_valid_size(output.key_info.data_size)) return kIOReturnBadArgument;
 
     input.key_info = output.key_info;
     input.data8 = kSMCReadBytes;
+    memset(&output, 0, sizeof(output));
     result = smc_call(&input, &output);
     if (result != KERN_SUCCESS) return result;
     if (output.result != 0) return 0x10000 | output.result;
     value->data_type = input.key_info.data_type;
     value->data_size = input.key_info.data_size;
-    memcpy(value->bytes, output.bytes, sizeof(value->bytes));
+    memset(value->bytes, 0, sizeof(value->bytes));
+    memcpy(value->bytes, output.bytes, value->data_size);
     return KERN_SUCCESS;
 }
 
 int fanito_smc_write(uint32_t key, const FanitoSMCValue *value) {
     if (connection == IO_OBJECT_NULL) return kIOReturnNotOpen;
-    if (value == NULL || value->data_size > 32) return KERN_INVALID_ARGUMENT;
+    if (value == NULL || !fanito_smc_valid_size(value->data_size)) return KERN_INVALID_ARGUMENT;
     SMCParamStruct input = {0}, output = {0};
     input.key = key;
     input.key_info.data_type = value->data_type;

@@ -42,7 +42,14 @@ final class ChartDataTests: XCTestCase {
 
     func testCurveInterpolationAtEdgesTurnsAndPlateaus() {
         let temperatures = [30.0, 40, 47.5, 62.5, 77.5, 90, 100]
-        let balanced = BuiltInCoolingPreset.balanced.factoryCurve
+        // 固定插值输入，出厂曲线的校准单独测试。
+        let balanced = FanCurveProfile(sensor: .maxChip, points: [
+            FanCurvePoint(celsius: 40, percent: 0),
+            FanCurvePoint(celsius: 55, percent: 18),
+            FanCurvePoint(celsius: 70, percent: 45),
+            FanCurvePoint(celsius: 85, percent: 85),
+            FanCurvePoint(celsius: 95, percent: 85),
+        ])
         XCTAssertEqual(temperatures.map(balanced.percent(at:)), [0, 0, 8.4375, 30.125, 69.1875, 85, 85])
 
         let custom = FanCurveProfile(sensor: .cpu, points: [

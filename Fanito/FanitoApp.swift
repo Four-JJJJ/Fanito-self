@@ -16,6 +16,7 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppLifecycleLog.recordLaunch()
+        LocalDiagnostics.shared.start()
         monitor.connect(fanController)
         monitor.$showsLiveData.sink { [weak fanController] in
             fanController?.setShowsLiveData($0)
@@ -27,6 +28,10 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(togglePanel)
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             label = MenuBarStatusLabel(monitor: monitor, button: button)
+            AlertMonitor.onOpenPanel = { [weak self, weak button] in
+                guard let button else { return }
+                self?.presentPanel(button)
+            }
         }
         settings = SettingsWindowController(monitor: monitor, fanController: fanController, updates: updates)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
@@ -44,6 +49,10 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePanel(_ sender: NSStatusBarButton) {
         if panel?.dismiss() == true { return }
+        presentPanel(sender)
+    }
+
+    private func presentPanel(_ sender: NSStatusBarButton) {
         // 字体变化后，连同已测量的布局和图表标签一起更新。
         if panel?.fontFamily != FanitoFont.family {
             panel = FanitoPanel(
@@ -125,6 +134,7 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        LocalDiagnostics.shared.stop()
         AppLifecycleLog.recordNormalExit()
         if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
     }
@@ -153,7 +163,8 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
             || quitEvent?.attributeDescriptor(forKeyword: kAEQuitReason) != nil
         var immediate: Bool?
         var isWaiting = false
-        fanController.handBackBeforeQuit(isSystemShutdown: isSystemShutdown) { shouldQuit in
+        fanController.handBackBeforeQuit(isSystemShutdown: isSystemShutdown,
+                                         requiresConfirmation: updates.requiresConfirmedRelease) { shouldQuit in
             if isWaiting {
                 sender.reply(toApplicationShouldTerminate: shouldQuit)
             } else {

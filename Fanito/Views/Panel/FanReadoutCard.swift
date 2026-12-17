@@ -61,7 +61,7 @@ final class FanReadoutCard: NSView {
     }
 
     func update(fan: FanUsage, count: Int, target: Double?, mirrored: Bool, active: Bool,
-                manualPercent: Double? = nil, animateModeChange: Bool = false) {
+                manualPercent: Double? = nil, animateModeChange: Bool = false, pending: Bool = false) {
         let width = bounds.width
         let rpm = fan.revolutionsPerMinute
         let manual = manualPercent != nil
@@ -109,7 +109,7 @@ final class FanReadoutCard: NSView {
         captions[0].stringValue = fan.minimumRPM.map { FanitoLocalization.format("Min %@", PanelFormat.rpm($0)) } ?? ""
         captions[2].stringValue = fan.maximumRPM.map { FanitoLocalization.format("Max %@", PanelFormat.rpm($0)) } ?? ""
         if let manualPercent {
-            preview(manualPercent, for: fan)
+            preview(manualPercent, for: fan, confirmed: pending ? nil : target)
             return
         }
         updateCaptions(target: target, stopped: rpm <= 0)
@@ -119,7 +119,7 @@ final class FanReadoutCard: NSView {
         marker.frame = CGRect(x: min(max(x - 1, 0), bounds.width - 2), y: Self.barY - 6, width: 2, height: 12)
     }
 
-    func preview(_ value: Double, for fan: FanUsage) {
+    func preview(_ value: Double, for fan: FanUsage, confirmed: Double? = nil) {
         slider.doubleValue = value
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -127,8 +127,8 @@ final class FanReadoutCard: NSView {
         CATransaction.commit()
         percent.stringValue = PanelFormat.percent(value)
         slider.setAccessibilityValueDescription(percent.stringValue)
-        var target: Double?
-        if let low = fan.minimumRPM, let high = fan.maximumRPM {
+        var target = confirmed
+        if confirmed == nil, let low = fan.minimumRPM, let high = fan.maximumRPM, high > low {
             target = FanController.rpm(forPercent: value, minimumRPM: low, maximumRPM: high)
         }
         updateCaptions(target: target, stopped: false)

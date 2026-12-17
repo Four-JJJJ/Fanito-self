@@ -59,6 +59,7 @@ nonisolated final class SMCSensorReader {
     private struct CachedKeyInfo {
         let dataSize: IOByteCount32
         let dataType: UInt32
+        let typeName: String
     }
 
     private enum DataTypeCode {
@@ -97,6 +98,7 @@ nonisolated final class SMCSensorReader {
         let open: () -> io_connect_t
         let close: (io_connect_t) -> Void
         let call: (io_connect_t, KeyData, inout KeyData) -> kern_return_t
+        var outputSize: ((KeyData) -> Int)? = nil
     }
 
     private let probes: Probes?
@@ -108,8 +110,8 @@ nonisolated final class SMCSensorReader {
     /// 开机和唤醒时 SMC 可能瞬时报 0x84，不能整个会话都拉黑
     private var missingKeys: [UInt32: TimeInterval] = [:]
     static let missingKeyRetryInterval: TimeInterval = 60
-    /// 本会话读到过值的键：偶发一次 0x84 不拉黑，下次照常读
-    private var keysReadOnce: Set<UInt32> = []
+    /// 元数据已确认的键不能因后续的短暂失联被判成不存在。
+    private var knownKeys: Set<UInt32> = []
 
     init(probes: Probes? = nil) {
         self.probes = probes
@@ -137,6 +139,7 @@ nonisolated final class SMCSensorReader {
 
     static func fourCharacterCode(_ string: String) -> UInt32? {
         let utf8 = string.utf8
+        if utf8.count == 10, string.hasPrefix("0x") { return UInt32(string.dropFirst(2), radix: 16) }
         guard utf8.count == 4 else { return nil }
         var code: UInt32 = 0
         for byte in utf8 {
@@ -158,27 +161,38 @@ nonisolated final class SMCSensorReader {
     }
 
     func value(forKeyCode keyCode: UInt32) -> Double? {
+        reading(forKeyCode: keyCode).value
+    }
+
+    func reading(
+        forKeyCode keyCode: UInt32, accepting: (String, Int) -> Bool = { _, _ in true }
+    ) -> (capability: KeyCapability, value: Double?) {
         if let since = missingKeys[keyCode] {
-            guard uptime - since >= Self.missingKeyRetryInterval else { return nil }
+            guard uptime - since >= Self.missingKeyRetryInterval else { return (.absent, nil) }
             missingKeys.removeValue(forKey: keyCode)
         }
-        guard ensureConnection() else { return nil }
+        guard ensureConnection() else { return (knownKeys.contains(keyCode) ? .present : .unknown, nil) }
 
         if let cached = keyInfoCache[keyCode] {
+            guard accepting(cached.typeName, Int(cached.dataSize)) else { return (.present, nil) }
             if let decoded = readBytes(keyCode: keyCode, info: cached) {
-                keysReadOnce.insert(keyCode)
-                return decoded
+                return (.present, decoded)
             }
-            guard connection != 0 else { return nil }
+            guard connection != 0 else { return (.present, nil) }
             // 罕见情况下缓存失效，清掉重查一次 keyInfo
             keyInfoCache.removeValue(forKey: keyCode)
         }
 
-        guard let info = readKeyInfo(keyCode: keyCode) else { return nil }
-        keyInfoCache[keyCode] = info
-        let decoded = readBytes(keyCode: keyCode, info: info)
-        if decoded != nil { keysReadOnce.insert(keyCode) }
-        return decoded
+        switch fetchKeyInfo(keyCode: keyCode) {
+        case .success(let info):
+            keyInfoCache[keyCode] = info
+            guard accepting(info.typeName, Int(info.dataSize)) else { return (.present, nil) }
+            return (.present, readBytes(keyCode: keyCode, info: info))
+        case .failure(.notFound):
+            return (.absent, nil)
+        case .failure(.reason):
+            return (knownKeys.contains(keyCode) ? .present : .unknown, nil)
+        }
     }
 
     /// 一轮会读几十个键，端口不可用时不要逐键重开。
@@ -216,9 +230,12 @@ nonisolated final class SMCSensorReader {
     }
 
     /// 只读枚举 SMC 键：先读 `#KEY` 得总数，再按序号取键名，只读取 `include` 接受的键。
-    func enumerateKeys(include: (String) -> Bool) -> Enumeration? {
-        guard let count = value(for: "#KEY"), count > 0, count < 20_000, ensureConnection() else { return nil }
-        let total = Int(count)
+    func enumerateKeys(
+        readValue: (String, String) -> Bool = { _, _ in true },
+        include: (String) -> Bool
+    ) -> Enumeration? {
+        guard let count = value(for: "#KEY"), let total = Int(exactly: count),
+              (1..<20_000).contains(total), ensureConnection() else { return nil }
         var dumps: [KeyDump] = []
         var failures = 0
         var reasons: [String] = []
@@ -245,7 +262,8 @@ nonisolated final class SMCSensorReader {
                 fail(String(format: "SMC result 0x%02X", output.result))
                 continue
             }
-            guard let name = Self.keyName(output.key), include(name) else { continue }
+            let name = Self.identifier(output.key)
+            guard include(name) else { continue }
             let code = output.key
             let info = keyInfoCache[code] ?? readKeyInfo(keyCode: code)
             guard let info else {
@@ -253,7 +271,11 @@ nonisolated final class SMCSensorReader {
                 continue
             }
             keyInfoCache[code] = info
-            dumps.append(dump(name: name, code: code, info: info))
+            if readValue(name, info.typeName) {
+                dumps.append(dump(name: name, code: code, info: info))
+            } else {
+                dumps.append(KeyDump(name: name, type: info.typeName, bytes: [], value: nil))
+            }
         }
         return Enumeration(total: total, keys: dumps, indexFailures: failures, failureReasons: reasons, interruptedAt: interruptedAt)
     }
@@ -265,7 +287,7 @@ nonisolated final class SMCSensorReader {
         read.key = code
         read.keyInfo.dataSize = info.dataSize
         read.data8 = Command.readBytes.rawValue
-        let type = Self.keyName(info.dataType) ?? String(format: "0x%08X", info.dataType)
+        let type = info.typeName
         guard call(&read, output: &result) == kIOReturnSuccess, result.result == 0 else {
             return KeyDump(name: name, type: type, bytes: [], value: nil)
         }
@@ -317,6 +339,10 @@ nonisolated final class SMCSensorReader {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    private static func identifier(_ code: UInt32) -> String {
+        keyName(code) ?? String(format: "0x%08X", code)
+    }
+
     private enum KeyInfoFailure: Error {
         case notFound
         case reason(String)
@@ -335,7 +361,8 @@ nonisolated final class SMCSensorReader {
         let status = call(&input, output: &output)
         guard status == kIOReturnSuccess else { return .failure(.reason(Self.describe(status))) }
         if output.result == Self.smcKeyNotFoundResult {
-            if !Self.coreFanKeys.contains(keyCode), !keysReadOnce.contains(keyCode) {
+            guard !knownKeys.contains(keyCode) else { return .failure(.reason("known key unavailable")) }
+            if !Self.coreFanKeys.contains(keyCode) {
                 missingKeys[keyCode] = uptime
             }
             return .failure(.notFound)
@@ -343,7 +370,10 @@ nonisolated final class SMCSensorReader {
         guard output.result == 0 else { return .failure(.reason(String(format: "SMC result 0x%02X", output.result))) }
         let size = Int(output.keyInfo.dataSize)
         guard size > 0, size <= 32 else { return .failure(.reason("bad data size \(size)")) }
-        return .success(CachedKeyInfo(dataSize: output.keyInfo.dataSize, dataType: output.keyInfo.dataType))
+        knownKeys.insert(keyCode)
+        missingKeys.removeValue(forKey: keyCode)
+        return .success(CachedKeyInfo(dataSize: output.keyInfo.dataSize, dataType: output.keyInfo.dataType,
+                                      typeName: Self.identifier(output.keyInfo.dataType)))
     }
 
     private func readBytes(keyCode: UInt32, info: CachedKeyInfo) -> Double? {
@@ -360,42 +390,49 @@ nonisolated final class SMCSensorReader {
         }
     }
 
+    static func decode(bytes: [UInt8], type: String) -> Double? {
+        guard let code = fourCharacterCode(type) else { return nil }
+        return bytes.withUnsafeBytes { decode($0, size: bytes.count, type: code) }
+    }
+
     private static func decode(_ raw: UnsafeRawBufferPointer, size: Int, type: UInt32) -> Double? {
-        guard size > 0 else { return nil }
-        switch type {
-        case DataTypeCode.ui8:
+        guard size > 0, size <= raw.count else { return nil }
+        // 三字符类型既有尾空格也有尾 NUL，原始类型仍用于导出。
+        switch type & 0xff == 0 ? type | 0x20 : type {
+        case DataTypeCode.ui8 where size == 1:
             return Double(raw[0])
-        case DataTypeCode.ui16 where size >= 2:
+        case DataTypeCode.ui16 where size == 2:
             return Double(unsigned16(raw))
-        case DataTypeCode.ui32 where size >= 4:
+        case DataTypeCode.ui32 where size == 4:
             return Double(unsigned32(raw))
-        case DataTypeCode.sp1e where size >= 2:
+        case DataTypeCode.sp1e where size == 2:
             return Double(signed16(raw)) / 16_384
-        case DataTypeCode.sp3c where size >= 2:
+        case DataTypeCode.sp3c where size == 2:
             return Double(signed16(raw)) / 4_096
-        case DataTypeCode.sp4b where size >= 2:
+        case DataTypeCode.sp4b where size == 2:
             return Double(signed16(raw)) / 2_048
-        case DataTypeCode.sp5a where size >= 2:
+        case DataTypeCode.sp5a where size == 2:
             return Double(signed16(raw)) / 1_024
-        case DataTypeCode.sp69 where size >= 2:
+        case DataTypeCode.sp69 where size == 2:
             return Double(signed16(raw)) / 512
-        case DataTypeCode.sp78 where size >= 2:
+        case DataTypeCode.sp78 where size == 2:
             return Double(signed16(raw)) / 256
-        case DataTypeCode.sp87 where size >= 2:
+        case DataTypeCode.sp87 where size == 2:
             return Double(signed16(raw)) / 128
-        case DataTypeCode.sp96 where size >= 2:
+        case DataTypeCode.sp96 where size == 2:
             return Double(signed16(raw)) / 64
-        case DataTypeCode.spa5 where size >= 2:
+        case DataTypeCode.spa5 where size == 2:
             return Double(signed16(raw)) / 32
-        case DataTypeCode.spb4 where size >= 2:
+        case DataTypeCode.spb4 where size == 2:
             return Double(signed16(raw)) / 16
-        case DataTypeCode.spf0 where size >= 2:
+        case DataTypeCode.spf0 where size == 2:
             return Double(signed16(raw))
-        case DataTypeCode.fpe2 where size >= 2:
-            return Double((Int(raw[0]) << 6) + (Int(raw[1]) >> 2))
-        case DataTypeCode.flt where size >= 4:
-            return Double(raw.loadUnaligned(as: Float.self))
-        case DataTypeCode.ioft where size >= 8:
+        case DataTypeCode.fpe2 where size == 2:
+            return Double(unsigned16(raw)) / 4
+        case DataTypeCode.flt where size == 4:
+            let value = raw.loadUnaligned(as: Float.self)
+            return value.isFinite ? Double(value) : nil
+        case DataTypeCode.ioft where size == 8:
             // 48.16 定点，本机字节序
             return Double(raw.loadUnaligned(as: UInt64.self)) / 65_536
         default:
@@ -406,7 +443,7 @@ nonisolated final class SMCSensorReader {
     /// 通用 `spXY`（有符号）和 `fpXY`（无符号）：X 是整数位、Y 是小数位（十六进制），
     /// 位数加起来对不上 16 位的类型码不猜，返回 nil
     private static func fixedPoint(type: UInt32, raw: UnsafeRawBufferPointer, size: Int) -> Double? {
-        guard size >= 2, let name = keyName(type) else { return nil }
+        guard size == 2, let name = keyName(type) else { return nil }
         let code = Array(name)
         guard let integer = Int(String(code[2]), radix: 16),
               let fraction = Int(String(code[3]), radix: 16) else { return nil }
@@ -422,11 +459,13 @@ nonisolated final class SMCSensorReader {
     }
 
     private func call(_ input: inout KeyData, output: inout KeyData) -> kern_return_t {
-        var outputSize = MemoryLayout<KeyData>.stride
+        var outputSize = probes?.outputSize?(input) ?? MemoryLayout<KeyData>.stride
         let result = probes?.call(connection, input, &output) ?? IOConnectCallStructMethod(
             connection, UInt32(Command.kernelIndex.rawValue), &input, MemoryLayout<KeyData>.stride, &output, &outputSize
         )
         switch result {
+        case kIOReturnSuccess where outputSize != MemoryLayout<KeyData>.stride:
+            return kIOReturnBadArgument
         case MACH_SEND_INVALID_DEST, MACH_SEND_INVALID_RIGHT, MIG_SERVER_DIED,
              kIOReturnNoDevice, kIOReturnNotOpen, kIOReturnNotAttached, kIOReturnOffline:
             closeConnection()

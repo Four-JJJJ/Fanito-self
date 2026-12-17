@@ -4,7 +4,7 @@ import Foundation
 enum FanPreferenceKey {
     /// 上次的模式：`automatic`、`manual` 或 `preset:<预设标识>`。
     static let lastMode = "fan.lastMode"
-    /// 内置预设各自的曲线（JSON：预设 rawValue → 曲线）。
+    /// 带版本号的内置曲线字典，键为预设 rawValue。
     static let builtInCurves = "fan.builtInCurves"
     static let customPresets = "fan.customPresets"
     static let manualPercent = "fan.manualPercent"

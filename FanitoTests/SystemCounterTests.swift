@@ -4,8 +4,8 @@ import XCTest
 
 final class SystemCounterTests: XCTestCase {
     func testCPUAndMemorySamplingDoesNotAccumulateHostReferences() async {
-        let sampler = SystemSampler()
-        await sampler.checkHostReferences()
+        let sampler = PeripheralReader()
+        sampler.checkHostReferences()
     }
 
     func testDiskRecoveryUsesLastValidReadingOfEachDevice() {
@@ -48,7 +48,7 @@ final class SystemCounterTests: XCTestCase {
     }
 }
 
-private extension SystemSampler {
+private extension PeripheralReader {
     // 连续读取期间不让出执行权，缩短其他线程影响进程级引用计数的窗口。
     func checkHostReferences() {
         let port = mach_host_self()

@@ -13,7 +13,7 @@ final class FanCurveBehaviorTests: XCTestCase {
         func target(_ temperature: Double, from previous: Double?, force: Bool = false) -> Double {
             FanCurveControlTarget.percent(profile: linear, temperature: temperature, previous: previous, force: force)
         }
-        XCTAssertEqual(target(90, from: 40), 45)
+        XCTAssertEqual(target(90, from: 40), 60)
         XCTAssertEqual(target(30, from: 40), 35)
         XCTAssertEqual(target(90, from: nil), 60)
         XCTAssertEqual(target(40, from: 60, force: true), 20)
@@ -32,8 +32,7 @@ final class FanCurveBehaviorTests: XCTestCase {
         func settled(_ temperature: Double, from previous: Double) -> Double {
             FanCurveControlTarget.settledPercent(profile: linear, temperature: temperature, from: previous)
         }
-        // 升温：曲线是 46%，第一步到 45% 后只差 1%，落进死区停在 45%
-        XCTAssertEqual(settled(66, from: 40), 45, accuracy: 1e-8)
+        XCTAssertEqual(settled(66, from: 40), 46, accuracy: 1e-8)
         // 降温：按 52° 查曲线是 32%，一步步降到 32% 停下
         XCTAssertEqual(settled(50, from: 60), 32, accuracy: 1e-8)
         XCTAssertEqual(settled(60, from: 40), 40, accuracy: 1e-8)
@@ -74,10 +73,21 @@ final class FanCurveBehaviorTests: XCTestCase {
         XCTAssertFalse(FanCurveSensor.selectable(reading: stale, current: .cpu).contains(.ssd))
         XCTAssertTrue(FanCurveSensor.selectable(reading: stale, current: .ssd).contains(.ssd))
 
-        sample.driveHealth = DriveHealth(temperatureCelsius: 53)
-        let recovered = FanTemperatureReading(snapshot: sample)
-        XCTAssertEqual(FanCurveSensor.ssd.temperature(in: recovered), 53)
-        XCTAssertTrue(FanCurveSensor.selectable(reading: recovered, current: .cpu).contains(.ssd))
+        for source in [nil, "NVMe SMART (external)", "NVMe SMART (internal)"] {
+            sample.driveHealth = DriveHealth(temperatureCelsius: 53, temperatureSource: source)
+            XCTAssertNil(FanTemperatureReading(snapshot: sample).ssdCelsius, "不能仅凭展示值确认内置盘身份")
+        }
+        XCTAssertNil(FanTemperatureReading(snapshot: sample).cpuCelsius, "展示缓存不能作为控制依据")
+    }
+
+    func testNewCurvesEncodeHotspotAndFactoryKnotsReflectHotterInput() throws {
+        for curve in BuiltInCoolingPreset.allCases.map(\.factoryCurve) + [linear] {
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(curve)) as? [String: Any])
+            XCTAssertEqual(json["aggregation"] as? String, "hottest")
+        }
+        XCTAssertEqual(BuiltInCoolingPreset.quiet.factoryCurve.percent(at: 80), 35)
+        XCTAssertEqual(BuiltInCoolingPreset.balanced.factoryCurve.percent(at: 75), 45)
+        XCTAssertEqual(BuiltInCoolingPreset.strong.factoryCurve.percent(at: 70), 70)
     }
 
     func testInsertAndRemovePreserveNeighborsAndRoundTheDisplayedMidpoint() throws {

@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Fanito
 
-private actor FixedSampler: SystemSampling {
+private actor FixedSampler: SnapshotSampler {
     private let snapshot: SystemSnapshot
 
     init(_ snapshot: SystemSnapshot) { self.snapshot = snapshot }
@@ -32,6 +32,35 @@ final class ThrottleFrequencyTests: XCTestCase {
     }
 
     // MARK: - 驻留时间换算频率
+
+    func testSubscriptionReleasesEveryPartialAndCompleteResult() {
+        for (hasSubscription, hasChannels) in [(false, false), (true, false), (false, true), (true, true)] {
+            weak var handle: NSObject?
+            weak var dictionary: CFMutableDictionary?
+            autoreleasepool {
+                let session = IOReportSession { output in
+                    if hasChannels {
+                        let channels = CFDictionaryCreateMutable(nil, 0, nil, nil)!
+                        dictionary = channels
+                        output = .passRetained(channels)
+                    }
+                    guard hasSubscription else { return nil }
+                    let object = NSObject()
+                    handle = object
+                    return .passRetained(object)
+                }
+                XCTAssertEqual(session != nil, hasSubscription && hasChannels)
+                withExtendedLifetime(session) {
+                    if session != nil {
+                        XCTAssertNotNil(handle)
+                        XCTAssertNotNil(dictionary)
+                    }
+                }
+            }
+            XCTAssertNil(handle)
+            XCTAssertNil(dictionary)
+        }
+    }
 
     func testAverageWeightsActiveStatesAndSkipsIdleStates() throws {
         let result = try XCTUnwrap(CPUFrequencyReader.average(

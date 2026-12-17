@@ -24,7 +24,8 @@ final class FanCurveSection: NSObject {
     private let more = FanitoFlatButton("", compact: true, symbol: "ellipsis") {}
     private let menu: NSMenu
     private let resetItem: NSMenuItem
-    private var curve: FanCurveProfile { controller.curve(for: presetID) }
+    private let aggregationPicker: FanitoMenuPicker
+    private var curve: FanCurveProfile? { controller.curve(for: presetID) }
     var isEditingValue: Bool { editor.isEditing }
     var isDragging: Bool { canvas.isDragging }
     var afterDrag: (() -> Void)?
@@ -44,8 +45,21 @@ final class FanCurveSection: NSObject {
         self.canvas = canvas
         self.editor = editor
         self.header = header
+        let aggregationTitle = FanitoLocalization.string("Temperature aggregation")
+        aggregationPicker = FanitoMenuPicker(
+            title: aggregationTitle, selection: controller.curve(for: presetID)?.aggregation,
+            options: FanAggregation.allCases.map {
+                (Optional($0), FanitoLocalization.string($0 == .average ? "Average" : "Hottest"))
+            }
+        ) { [weak controller, weak canvas] choice in
+            guard let choice, canvas?.window?.makeFirstResponder(nil) != false,
+                  let controller, var next = controller.curve(for: presetID) else { return }
+            next.aggregation = choice
+            controller.updateCurve(next, for: presetID)
+        }
         section = FanitoFormSection(
-            rows: [header, chart], footer: FanitoLocalization.string("0% is the fan's minimum speed.")
+            rows: [header, FanitoSideRow(aggregationTitle, control: aggregationPicker), chart],
+            footer: FanitoLocalization.string("0% is the fan's minimum speed.")
         )
         // ⋯ 菜单：恢复默认在最上面，自定义预设的重命名、删除接在后面
         self.menu = menu ?? NSMenu()
@@ -78,12 +92,10 @@ final class FanCurveSection: NSObject {
             self?.afterDrag = nil
         }
         canvas.onAdd = { [weak self] celsius, percent in
-            guard let self else { return }
-            insert(curve.insertingPoint(atCelsius: celsius, percent: percent))
+            self?.insert { $0.insertingPoint(atCelsius: celsius, percent: percent) }
         }
         canvas.onInsert = { [weak self] id in
-            guard let self else { return }
-            insert(curve.insertingPoint(after: id))
+            self?.insert { $0.insertingPoint(after: id) }
         }
         canvas.onRemove = { [weak self] in self?.removePoint($0) }
         editor.temperature.onCommit = { [weak self] in self?.commit($0, celsius: $1) }
@@ -98,15 +110,14 @@ final class FanCurveSection: NSObject {
     }
 
     func updateSources(_ sources: [(FanCurveSensor, String)]) {
+        guard let sensor = curve?.sensor else { return }
         picker?.removeFromSuperview()
         let picker = FanitoMenuPicker(
-            title: FanitoLocalization.string("Temperature source"), selection: curve.sensor, options: sources
+            title: FanitoLocalization.string("Temperature source"), selection: sensor, options: sources
         ) { [weak self] sensor in
-            guard let self else { return }
-            canvas.window?.makeFirstResponder(nil)
+            guard let self, canvas.window?.makeFirstResponder(nil) != false, var next = curve else { return }
             // 下拉换了文字会按右边缘重排，这里靠左摆回标题后面
             layoutHeader()
-            var next = curve
             next.sensor = sensor
             controller.updateCurve(next, for: presetID)
         }
@@ -148,7 +159,8 @@ final class FanCurveSection: NSObject {
     }
 
     func refresh() {
-        let curve = curve
+        guard let curve else { return }
+        aggregationPicker.updateSelection(FanAggregation.allCases.firstIndex(of: curve.aggregation))
         let points = curve.points
         if let selectedPointID, !points.contains(where: { $0.id == selectedPointID }) { self.selectedPointID = nil }
         let live = liveState(curve)
@@ -195,8 +207,10 @@ final class FanCurveSection: NSObject {
         let theme = FanitoSettingsTheme.self
         let text = NSMutableAttributedString()
         let regular = NSFont.fanitoDigits(ofSize: 12, weight: .regular)
-        func append(_ string: String, color: NSColor = theme.secondaryText, font: NSFont? = nil) {
-            text.append(NSAttributedString(string: string, attributes: [.font: font ?? regular, .foregroundColor: color]))
+        func append(_ string: String, color: NSColor? = nil, font: NSFont? = nil) {
+            text.append(NSAttributedString(string: string, attributes: [
+                .font: font ?? regular, .foregroundColor: color ?? theme.secondaryText
+            ]))
         }
         /// 数字用主色，一眼先看到温度和百分比
         func appendReading(_ string: String) {
@@ -211,49 +225,47 @@ final class FanCurveSection: NSObject {
                 ], range: match.range)
             }
         }
-        func degrees(_ celsius: Double) -> Int { Int(canvas.unit.display(celsius).rounded(.down)) }
+        func degrees(_ celsius: Double) -> Int { canvas.unit.rounded(celsius) }
 
-        guard controller.activeMode == .preset(presetID) else {
+        guard controller.phase == .controlled, controller.activeMode == .preset(presetID),
+              let actual = controller.confirmedPercent else {
             guard let now = controller.outputPercent(for: presetID) else { return (nil, text) }
             let base = FanitoLocalization.format("Now %d° → %d%%", degrees(now.celsius), Int(now.percent.rounded()))
-            appendReading(FanitoLocalization.format("Estimated · %@", base))
+            appendReading(FanitoLocalization.format("Planned · %@", base))
             return (FanCurveCanvas.LiveMarker(celsius: now.celsius, actual: nil, target: now.percent), text)
         }
-        // 实际值用硬件确认过的输出；刚切过来还没确认时先用要下发的值
-        guard let celsius = controller.controlTemperature,
-              let actual = controller.confirmedPercent ?? controller.curveOutputPercent else { return (nil, text) }
+        guard let celsius = controller.controlTemperature else { return (nil, text) }
         // 按控制器同一套逐步调速（滞后、步长、死区）一直推到停下，停下的值和现在不同才算「还在追」
-        let goal = FanCurveControlTarget.settledPercent(profile: curve, temperature: celsius, from: actual)
+        let goal = FanCurveControlTarget.settledPercent(
+            profile: curve, temperature: celsius, from: actual, overheating: controller.isOverheating(for: presetID)
+        )
         let moving = Int(goal.rounded()) != Int(actual.rounded())
         append("●  ", color: theme.accent, font: .systemFont(ofSize: 8))
-        appendReading(FanitoLocalization.format("Now %d° · %d%%", degrees(celsius), Int(actual.rounded())))
+        appendReading(FanitoLocalization.format("Now %d° · Confirmed %d%%", degrees(celsius), Int(actual.rounded())))
         if moving {
             append(" · ")
-            let status = goal > actual
-                ? FanitoLocalization.format("Speeding up to %d%%", Int(goal.rounded()))
-                : FanitoLocalization.format("Slowing to %d%%", Int(goal.rounded()))
-            append(status, color: theme.accent)
+            append(FanitoLocalization.format("Planned %d%%", Int(goal.rounded())), color: theme.accent)
         }
         return (FanCurveCanvas.LiveMarker(celsius: celsius, actual: actual, target: moving ? goal : nil), text)
     }
 
     private func commit(_ id: UUID, celsius: Double? = nil, percent: Double? = nil) {
-        let curve = curve
-        guard let point = curve.points.first(where: { $0.id == id }) else { return }
+        guard let curve, let point = curve.points.first(where: { $0.id == id }) else { return }
         let next = FanCurveEditing.replacing(id, celsius: celsius ?? point.celsius, percent: percent ?? point.percent, in: curve)
         controller.updateCurve(next, for: presetID)
         refresh()
     }
 
-    /// 换成加了一个点的曲线并选中新点；加不了时返回 nil。
-    @discardableResult
-    private func insert(_ next: FanCurveProfile?) -> UUID? {
-        guard let next else { return nil }
+    /// 先提交校验后的值，才能按新邻点插值。
+    private func insert(_ edit: (FanCurveProfile) -> FanCurveProfile?) {
+        guard !canvas.isDragging, canvas.window?.makeFirstResponder(canvas) != false,
+              let curve, let next = edit(curve) else { return }
         let existing = Set(curve.points.map(\.id))
         controller.updateCurve(next, for: presetID)
-        selectedPointID = curve.points.first { !existing.contains($0.id) }?.id
+        selectedPointID = self.curve?.points.first { !existing.contains($0.id) }?.id
         refresh()
-        return selectedPointID
+        afterDrag?()
+        afterDrag = nil
     }
 
     private func closeEditor() {
@@ -264,7 +276,7 @@ final class FanCurveSection: NSObject {
 
     private func removePoint(_ id: UUID) {
         canvas.window?.makeFirstResponder(canvas)
-        guard let next = curve.removingPoint(id) else { return }
+        guard let next = curve?.removingPoint(id) else { return }
         // 删掉选中的点就收起编辑框，不跳到别的点
         if selectedPointID == id { selectedPointID = nil }
         controller.updateCurve(next, for: presetID)

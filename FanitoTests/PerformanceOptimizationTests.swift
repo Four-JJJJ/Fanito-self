@@ -304,9 +304,12 @@ final class PerformanceOptimizationTests: XCTestCase {
 
     func testSystemSamplerDataIntegrity() async throws {
         let sampler = SystemSampler()
-        await sampler.setPanelVisible(true)
-        let first = await sampler.sample(forceSlowMetrics: true, livePower: true)
-        let second = await sampler.sample(forceSlowMetrics: false, livePower: false)
+        let demand = SamplingDemand(cpu: true, memory: true, volume: true)
+        let first = await sampler.sample(forceSlowMetrics: true, demand: demand)
+        let second = await sampler.sample(demand: demand)
+        XCTAssertFalse(first.cpu.isAvailable)
+        XCTAssertFalse(first.didSampleChip || first.didSampleSSD)
+        XCTAssertTrue(first.power.fans.isEmpty)
 
         XCTAssertEqual(second.cpu.perCore.count, ProcessInfo.processInfo.processorCount)
         XCTAssertEqual(second.memory.totalBytes, ProcessInfo.processInfo.physicalMemory)

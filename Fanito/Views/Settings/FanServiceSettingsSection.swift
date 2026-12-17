@@ -95,7 +95,7 @@ final class FanServiceNotice: NSView {
             addSubview(icon)
         }
         frame.size.height = height + 24
-        if let error = controller.lastError {
+        if let error = controller.controlWarning {
             let row = FanControlErrorRow(message: error, controller: controller)
             row.setFrameOrigin(NSPoint(x: 14, y: bounds.height))
             addSubview(row)
@@ -132,6 +132,7 @@ final class FanControlErrorRow: NSView {
         label.enableCopy()
         super.init(frame: NSRect(x: 0, y: 0, width: 572, height: max(22, label.frame.height)))
         addSubview(label)
+        guard controller.phase != .recoveryRequired, controller.phase != .unknown else { return }
         let dismiss = FanitoFlatButton("", compact: true, symbol: "xmark") { controller.dismissError() }
         dismiss.toolTip = FanitoLocalization.string("Dismiss")
         dismiss.setAccessibilityLabel(dismiss.toolTip)

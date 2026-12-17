@@ -2,12 +2,12 @@ import Foundation
 
 /// 虚拟时间：`sleep` 只推进时钟，测试不用真等。
 final class VirtualClock: @unchecked Sendable {
-    private(set) var now = Date(timeIntervalSince1970: 1_000_000)
+    private(set) var now = TimeInterval(1_000_000)
     private(set) var slept: TimeInterval = 0
 
     var driverClock: DriverClock {
         DriverClock(now: { self.now }, sleep: { interval in
-            self.now = self.now.addingTimeInterval(interval)
+            self.now += interval
             self.slept += interval
         })
     }
@@ -36,11 +36,14 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
     let clock: VirtualClock
     private let encoding: Encoding
     private var keys: [String: FanitoSMCValue] = [:]
-    private var pending: [(at: Date, apply: () -> Void)] = []
+    private var pending: [(at: TimeInterval, apply: () -> Void)] = []
 
     private(set) var writeLog: [(key: String, bytes: [UInt8])] = []
     /// 每次写入尝试的键名，含被注入错误拒绝的。
     private(set) var writeAttempts: [String] = []
+    private(set) var readAttempts: [String] = []
+    var ignoreNextWrites: [String: Int] = [:]
+    var didWrite: ((String) -> Void)?
     var readFailures: [String: Int32] = [:]
     var writeFailures: [String: Int32] = [:]
 
@@ -55,7 +58,7 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
     /// 写 0 到模式键后多久读回 3（macOS 接管）；nil 表示一直是 0。
     var handsBackToSystemAfter: TimeInterval?
 
-    private var forceTestSetAt: Date?
+    private var forceTestSetAt: TimeInterval?
 
     private init(fans: [Fan], encoding: Encoding, clock: VirtualClock) {
         self.encoding = encoding
@@ -90,6 +93,7 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
 
     func read(_ name: String) throws -> FanitoSMCValue {
         settle()
+        readAttempts.append(name)
         if let code = readFailures[name] { throw FanHardwareError.operation(name, code) }
         guard let value = keys[name] else { throw FanHardwareError.operation(name, Self.notFound) }
         return value
@@ -102,6 +106,11 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
         guard keys[name] != nil else { throw FanHardwareError.operation(name, Self.notFound) }
         let incoming = Self.bytes(of: value)
         writeLog.append((name, incoming))
+        if ignoreNextWrites[name, default: 0] > 0 {
+            ignoreNextWrites[name, default: 0] -= 1
+            return
+        }
+        defer { didWrite?(name) }
         if name == "Ftst" {
             schedule(name, incoming) { [self] in
                 if incoming.first == 1, forceTestByte != 1 { forceTestSetAt = clock.now }
@@ -149,7 +158,7 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
         if value == 1 {
             if ignoresManualWrites { return }
             // 解锁过渡期内模式键不认写入
-            if let set = forceTestSetAt, forceTestByte == 1, clock.now < set.addingTimeInterval(unlockTransition) { return }
+            if let set = forceTestSetAt, forceTestByte == 1, clock.now < set + unlockTransition { return }
             let ftstOn = keys["Ftst"] == nil || forceTestByte == 1
             schedule(name, incoming) { [self] in
                 store(name, incoming)
@@ -174,7 +183,7 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
     }
 
     private func later(_ delay: TimeInterval, _ apply: @escaping () -> Void) {
-        pending.append((clock.now.addingTimeInterval(delay), apply))
+        pending.append((clock.now + delay, apply))
     }
 
     /// 按时间顺序执行到期的延迟写入。

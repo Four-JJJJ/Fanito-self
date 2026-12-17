@@ -39,10 +39,11 @@ enum FanCurveEditing {
     /// 某个百分比下每个风扇的目标转速，如「2400 · 2600 rpm」；读不到转速范围时为 nil。
     static func rpmText(forPercent percent: Double, fans: [FanUsage]) -> String? {
         let values = fans.compactMap { fan -> Int? in
-            guard let minimum = fan.minimumRPM, let maximum = fan.maximumRPM else { return nil }
-            return Int(FanController.rpm(forPercent: percent, minimumRPM: minimum, maximumRPM: maximum).rounded())
+            guard let minimum = fan.minimumRPM, let maximum = fan.maximumRPM,
+                  minimum >= 0, maximum > minimum else { return nil }
+            return Int(exactly: FanController.rpm(forPercent: percent, minimumRPM: minimum, maximumRPM: maximum).rounded())
         }
-        guard !values.isEmpty else { return nil }
+        guard !values.isEmpty, values.count == fans.count else { return nil }
         return values.map(String.init).joined(separator: " · ") + " rpm"
     }
 }

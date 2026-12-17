@@ -1,13 +1,14 @@
 import Foundation
 
-enum MemoryPressureLevel: String, Sendable {
+nonisolated enum MemoryPressureLevel: String, Sendable {
     case normal
     case warning
     case critical
     case unavailable
 }
 
-struct CPUUsage: Sendable {
+nonisolated struct CPUUsage: Sendable {
+    var isAvailable = true
     var total: Double = 0
     var user: Double = 0
     var system: Double = 0
@@ -21,8 +22,10 @@ struct CPUUsage: Sendable {
         system: Double = 0,
         nice: Double = 0,
         idle: Double = 100,
-        perCore: [Double] = []
+        perCore: [Double] = [],
+        isAvailable: Bool = true
     ) {
+        self.isAvailable = isAvailable
         self.total = total
         self.user = user
         self.system = system
@@ -32,7 +35,7 @@ struct CPUUsage: Sendable {
     }
 }
 
-struct MemoryUsage: Sendable {
+nonisolated struct MemoryUsage: Sendable {
     var totalBytes: UInt64 = 0
     var usedBytes: UInt64 = 0
     var freeBytes: UInt64 = 0
@@ -104,7 +107,8 @@ struct NetworkProxyUsage: Sendable {
     let isTunnel: Bool
 }
 
-struct NetworkUsage: Sendable {
+nonisolated struct NetworkUsage: Sendable {
+    var isAvailable = false
     var downloadBytesPerSecond: Double = 0
     var uploadBytesPerSecond: Double = 0
     var totalReceivedBytes: UInt64 = 0
@@ -124,8 +128,10 @@ struct NetworkUsage: Sendable {
         gateway: String? = nil,
         proxy: NetworkProxyUsage? = nil,
         wifi: WiFiUsage? = nil,
-        interfaces: [NetworkInterfaceUsage] = []
+        interfaces: [NetworkInterfaceUsage] = [],
+        isAvailable: Bool = false
     ) {
+        self.isAvailable = isAvailable
         self.downloadBytesPerSecond = downloadBytesPerSecond
         self.uploadBytesPerSecond = uploadBytesPerSecond
         self.totalReceivedBytes = totalReceivedBytes
@@ -138,8 +144,7 @@ struct NetworkUsage: Sendable {
     }
 }
 
-struct VolumeUsage: Identifiable, Sendable {
-    let name: String
+nonisolated struct VolumeUsage: Identifiable, Sendable {
     let mountPath: String
     let format: String?
     let totalBytes: Int64
@@ -153,7 +158,7 @@ struct VolumeUsage: Identifiable, Sendable {
     }
 }
 
-struct DiskActivity: Sendable {
+nonisolated struct DiskActivity: Sendable {
     var readBytesPerSecond: Double = 0
     var writeBytesPerSecond: Double = 0
     var readOperationsPerSecond: Double = 0
@@ -172,7 +177,7 @@ struct DiskActivity: Sendable {
     }
 }
 
-struct DriveHealth: Sendable {
+nonisolated struct DriveHealth: Sendable {
     var model: String?
     var smartStatus: String?
     var trimEnabled: Bool?
@@ -202,14 +207,14 @@ struct DriveHealth: Sendable {
     }
 }
 
-struct TemperatureSensor: Identifiable, Sendable {
+nonisolated struct TemperatureSensor: Identifiable, Sendable {
     let name: String
     let valueCelsius: Double
 
     var id: String { name }
 }
 
-struct FanUsage: Identifiable, Sendable {
+nonisolated struct FanUsage: Identifiable, Sendable {
     let index: Int
     let name: String
     let revolutionsPerMinute: Double
@@ -243,7 +248,7 @@ struct FanUsage: Identifiable, Sendable {
     }
 }
 
-struct PowerUsage: Sendable {
+nonisolated struct PowerUsage: Sendable {
     var batteryPercent: Double?
     var isCharging = false
     var isExternalPowerConnected = false
@@ -270,6 +275,8 @@ struct PowerUsage: Sendable {
     var fans: [FanUsage]
     /// SMC 报告的风扇数（FNum）；某只风扇转速没读到时 `fans` 会比它少。
     var reportedFanCount = 0
+    var reportedFanCountIsKnown = false
+    var forceTestCapability: KeyCapability = .unknown
     /// Ftst（Apple 芯片上放开风扇手动控制的开关）是否置位；读不到（或这台 Mac 没有）时为 nil。
     var fanForceTestSet: Bool?
     var cpuPowerWatts: Double?
@@ -349,7 +356,7 @@ struct GPUDeviceInfo: Identifiable, Sendable {
     var id: UInt64 { registryID }
 }
 
-struct GPUUsage: Sendable {
+nonisolated struct GPUUsage: Sendable {
     var utilizationPercent: Double?
     var rendererPercent: Double?
     var tilerPercent: Double?
@@ -416,8 +423,7 @@ nonisolated struct CPUFrequency: Sendable, Equatable {
     }
 }
 
-struct HostDetails: Sendable {
-    var name = ProcessInfo.processInfo.hostName
+nonisolated struct HostDetails: Sendable {
     var model = "Mac"
     var chip = "Apple Silicon"
     var operatingSystem = FanitoSystemInfo.versionDescription(language: .english)
@@ -431,7 +437,6 @@ struct HostDetails: Sendable {
     var coreClusters: [Int: String] = [:]
 
     nonisolated init(
-        name: String = ProcessInfo.processInfo.hostName,
         model: String = "Mac",
         chip: String = "Apple Silicon",
         operatingSystem: String = FanitoSystemInfo.versionDescription(language: .english),
@@ -442,7 +447,6 @@ struct HostDetails: Sendable {
         coreKinds: [Int: CPUCoreKind] = [:],
         coreClusters: [Int: String] = [:]
     ) {
-        self.name = name
         self.model = model
         self.chip = chip
         self.operatingSystem = operatingSystem
@@ -460,10 +464,12 @@ struct HostDetails: Sendable {
     }
 }
 
-struct SystemSnapshot: Sendable {
+nonisolated struct SystemSnapshot: Sendable {
     var date = Date()
     /// 采样开始的单调时间。缓存值可供显示，不能当作新的读数确认告警或延长温控期限。
     var sampledAt = ProcessInfo.processInfo.systemUptime
+    var didSampleCPU = true
+    var didSampleMemory = true
     var didSampleChip = true
     var didSampleSSD = true
     var didSampleVolume = true
@@ -477,6 +483,7 @@ struct SystemSnapshot: Sendable {
     var power = PowerUsage()
     var gpuDevices: [GPUDeviceInfo] = []
     var gpu = GPUUsage()
+    var thermalFrame: ThermalFrame?
     /// 读不到（如测试环境）为 nil
     var thermalPressure: ThermalPressure?
     /// 面板和设置都关着、Intel 或这台芯片的频率表对不上时为 nil

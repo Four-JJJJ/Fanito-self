@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Fanito
 
-private actor SettingsSampler: SystemSampling {
+private actor SettingsSampler: SnapshotSampler {
     func setPanelVisible(_ isVisible: Bool) {}
     func sample(
         forceSlowMetrics: Bool, livePower: Bool, controlOnly: Bool, afterWake: Bool, recheckVolume: Bool

@@ -3,8 +3,9 @@ import Foundation
 
 @main
 enum FanitoHelperMain {
+    @MainActor
     static func main() {
-        let service = FanitoHelperService()
+        let service = FanitoHelperService(recovery: .system, powerReady: false, protection: .live())
 
         // launchd 在升级和关机时发 SIGTERM，先交还系统策略再退出。
         signal(SIGTERM, SIG_IGN)
@@ -15,12 +16,11 @@ enum FanitoHelperMain {
             // 显式 @Sendable 让闭包保持 nonisolated，
             // 否则 libdispatch 在全局并发队列上跑它时会触发 executor 断言而崩溃，跳过交还。
             source.setEventHandler { @Sendable in
-                service.restoreForShutdown()
-                exit(EXIT_SUCCESS)
+                exit(service.restoreForShutdown() ? EXIT_SUCCESS : EXIT_FAILURE)
             }
             source.resume()
         }
-        let power = SystemPowerObserver(name: FanitoService.helperBundleID) { event in
+        let observer = SystemPowerObserver(name: FanitoService.helperBundleID) { event in
             switch event {
             case .willSleep:
                 service.prepareForSleep()
@@ -28,8 +28,10 @@ enum FanitoHelperMain {
                 service.systemDidWake()
             }
         }
-        power.start()
-        withExtendedLifetime(power) {
+        let power = PowerMonitoring(observer: observer)
+        service.recoverBeforeListening()
+        power.start { service.setPowerReady($0) }
+        withExtendedLifetime((power, term, interrupt)) {
             service.run()
         }
     }

@@ -29,9 +29,9 @@ enum BuiltInCoolingPreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    private static let quietCurve = makeCurve(0, [(40, 0), (60, 15), (75, 35), (90, 60)])
-    private static let balancedCurve = makeCurve(1, [(40, 0), (55, 18), (70, 45), (85, 85), (95, 85)])
-    private static let strongCurve = makeCurve(2, [(35, 10), (50, 35), (65, 70), (78, 100)])
+    private static let quietCurve = makeCurve(0, [(40, 0), (65, 15), (80, 35), (90, 60)])
+    private static let balancedCurve = makeCurve(1, [(40, 0), (60, 18), (75, 45), (90, 85), (95, 85)])
+    private static let strongCurve = makeCurve(2, [(35, 10), (55, 35), (70, 70), (78, 100)])
 
     private static func makeCurve(_ ordinal: Int, _ table: [(celsius: Double, percent: Double)]) -> FanCurveProfile {
         FanCurveProfile(
@@ -180,55 +180,6 @@ enum CustomPresetRules {
             let candidate = FanitoLocalization.format("Custom %d", number)
             if !taken.contains(candidate.lowercased()) { return candidate }
             number += 1
-        }
-    }
-}
-
-/// 用户预设整体存成一份带版本号的 JSON。
-enum CustomCoolingPresetStore {
-    private struct Payload: Codable {
-        var version: Int
-        var presets: [CustomCoolingPreset]
-    }
-
-    private struct LossyPreset: Decodable {
-        let value: CustomCoolingPreset?
-
-        init(from decoder: Decoder) throws {
-            value = try? CustomCoolingPreset(from: decoder)
-        }
-    }
-
-    private struct LossyPayload: Decodable {
-        var presets: [LossyPreset]
-    }
-
-    /// 损坏的条目逐个丢弃，不影响其他预设。
-    static func load(defaults: UserDefaults = .standard) -> [CustomCoolingPreset] {
-        guard let data = defaults.data(forKey: FanPreferenceKey.customPresets),
-              let payload = try? JSONDecoder().decode(LossyPayload.self, from: data) else {
-            return []
-        }
-        var seen = Set<UUID>()
-        var result: [CustomCoolingPreset] = []
-        for preset in payload.presets.compactMap(\.value) where !seen.contains(preset.id) {
-            let name = String(CustomPresetRules.normalized(preset.name).prefix(CustomPresetRules.maximumNameLength))
-            guard !name.isEmpty else { continue }
-            seen.insert(preset.id)
-            var cleaned = preset
-            cleaned.name = name
-            cleaned.curve = preset.curve.sanitized()
-            result.append(cleaned)
-        }
-        return result
-    }
-
-    static func save(_ presets: [CustomCoolingPreset], defaults: UserDefaults = .standard) {
-        do {
-            let data = try JSONEncoder().encode(Payload(version: 1, presets: presets))
-            defaults.set(data, forKey: FanPreferenceKey.customPresets)
-        } catch {
-            NSLog("Fanito: failed to save custom presets: %@", error.localizedDescription)
         }
     }
 }

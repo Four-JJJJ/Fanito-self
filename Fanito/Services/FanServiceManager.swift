@@ -89,7 +89,7 @@ final class FanServiceManager: FanServiceControlling {
             Self.log.notice("SMAppService register succeeded: status=\(Self.statusName(self.service.status), privacy: .public)")
         } catch {
             let nsError = error as NSError
-            Self.log.error("SMAppService register failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) status=\(Self.statusName(self.service.status), privacy: .public) message=\(nsError.localizedDescription, privacy: .public)")
+            Self.log.error("SMAppService register failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) status=\(Self.statusName(self.service.status), privacy: .public) message=\(nsError.localizedDescription, privacy: .private)")
             throw error
         }
     }
@@ -101,7 +101,7 @@ final class FanServiceManager: FanServiceControlling {
             Self.log.notice("SMAppService unregister succeeded")
         } catch {
             let nsError = error as NSError
-            Self.log.error("SMAppService unregister failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) message=\(nsError.localizedDescription, privacy: .public)")
+            Self.log.error("SMAppService unregister failed: domain=\(nsError.domain, privacy: .public) code=\(nsError.code) message=\(nsError.localizedDescription, privacy: .private)")
             throw error
         }
     }

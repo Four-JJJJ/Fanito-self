@@ -15,53 +15,105 @@ final class ChipSensorTests: XCTestCase {
         XCTAssertNil(AppleChipSensors.generation(brand: "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz"))
     }
 
-    func testKeyTablesPerGeneration() {
-        XCTAssertEqual(keys("Apple M1")?.cpu.first, "Tp09")
-        XCTAssertEqual(keys("Apple M1")?.gpu, ["Tg05", "Tg0D", "Tg0L", "Tg0T"])
-        XCTAssertEqual(keys("Apple M2 Pro")?.gpu, ["Tg0f", "Tg0j"])
-        XCTAssertEqual(keys("Apple M3 Max")?.cpu.first, "Te05")
-        XCTAssertEqual(keys("Apple M3 Max")?.gpu.first, "Tf14")
-        XCTAssertEqual(keys("Apple A18 Pro")?.cpu, ["Te05", "Te0S", "Tp05", "Tp0D"])
-    }
-
-    func testM4BaseAndProGPUKeysAreNotMixed() throws {
-        let base = try XCTUnwrap(keys("Apple M4")).gpu
-        let pro = try XCTUnwrap(keys("Apple M4 Pro")).gpu
-        XCTAssertTrue(base.contains("Tg0G") && base.contains("Tg0H"))
-        XCTAssertFalse(base.contains("Tg1U"))
-        XCTAssertTrue(pro.contains("Tg1U") && pro.contains("Tg1k"))
-        XCTAssertFalse(pro.contains("Tg0G"))
-        XCTAssertEqual(keys("Apple M4 Max")?.gpu, pro)
-    }
-
-    func testM5BaseAndProMaxUltraCPUKeysAreNotMixed() {
-        let baseCPU = ["Tp00", "Tp04", "Tp0C", "Tp0G", "Tp0X", "Tp0a", "Tp0y", "Tp12", "Tp16", "Tp1E"]
-        let proCPU = ["Tp00", "Tp04", "Tp08", "Tp0C", "Tp0G", "Tp0K", "Tp0O", "Tp0R", "Tp0U",
-                      "Tp0X", "Tp0a", "Tp0d", "Tp0g", "Tp0j", "Tp0m", "Tp0p", "Tp0u", "Tp0y"]
-        let m5GPU = ["Tg0U", "Tg0X", "Tg0d", "Tg0g", "Tg0j", "Tg1Y", "Tg1c", "Tg1g"]
-        XCTAssertEqual(keys("Apple M5")?.cpu, baseCPU)
-        for brand in ["Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"] {
-            XCTAssertEqual(keys(brand)?.cpu, proCPU, brand)
-        }
-        for brand in ["Apple M5", "Apple M5 Pro", "Apple M5 Max"] {
-            XCTAssertEqual(keys(brand)?.gpu, m5GPU, brand)
+    func testUnknownVariantsNeverInheritControlKeysBySubstring() {
+        for brand in ["Apple M5 Extreme", "Apple M5 Pro Max", "Other A18 Pro", "Apple M7",
+                      "Apple Silicon", "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"] {
+            XCTAssertNil(keys(brand), brand)
         }
     }
 
-    func testM6KeyTablesArePinned() {
-        let cpu = ["Tp0j", "Tp0g", "Tp09", "Tp07", "Tp0m", "Tp0L", "Tp0I", "Tp0d", "Tp0E",
-                   "Tp0G", "Tp0b", "Tp05", "Te07", "Te08", "Te09", "Te0c", "Te0h", "Te0i"]
-        let gpu = ["Tg1e", "Tg0d", "Tg0c", "Tg0b", "Tg1c", "Tg1d", "Tg07", "Tg1f", "Tg09", "Tg0a", "Tg1g", "Tg1h"]
-        for brand in ["Apple M6", "Apple M6 Max"] {
-            XCTAssertEqual(keys(brand)?.cpu, cpu, brand)
-            XCTAssertEqual(keys(brand)?.gpu, gpu, brand)
+    func testEmbeddedProfilesCoverChipVariantsWithoutBorrowingEvidence() throws {
+        let tables = SensorTables.current
+        for generation in 1...6 {
+            for suffix in ["", " Pro", " Max", " Ultra"] {
+                let brand = "Apple M\(generation)\(suffix)"
+                let p = try XCTUnwrap(tables.profile(brand: brand, model: "Unverified"), brand)
+                XCTAssertFalse(p.cpuKeys.isEmpty)
+                XCTAssertFalse(p.gpuKeys.isEmpty)
+                XCTAssertTrue(Set(p.cpuKeys).isDisjoint(with: p.gpuKeys))
+                XCTAssertTrue(p.hotspotKeys.isEmpty)
+                XCTAssertNil(p.fixture)
+            }
         }
+        XCTAssertNotEqual(keys("Apple M4")?.gpu, keys("Apple M4 Pro")?.gpu)
+        XCTAssertNotEqual(keys("Apple M5")?.cpu, keys("Apple M5 Pro")?.cpu)
+        XCTAssertEqual(keys("Apple M5 Max")?.cpu, keys("Apple M5 Pro")?.cpu)
+        XCTAssertNotNil(keys("Apple A18 Pro"))
+        let intel = try XCTUnwrap(tables.profile(brand: "Intel(R) Core(TM) i7", model: "Mac"))
+        XCTAssertFalse(intel.packageKeys.isEmpty)
+        XCTAssertFalse(intel.ssdKeys.isEmpty)
+        XCTAssertTrue(intel.acceptsTemperature(type: "sp78", length: 2))
+        XCTAssertFalse(intel.acceptsTemperature(type: "sp78", length: 4))
     }
 
-    func testUnknownAndIntelHaveNoAppleKeys() {
-        XCTAssertNil(keys("Apple M7"))
-        XCTAssertNil(keys("Apple Silicon"))
-        XCTAssertNil(keys("Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"))
+    func testHotspotsRequireMatchingModelChipAndOS() throws {
+        let tables = SensorTables.current
+        let p = try XCTUnwrap(tables.profile(brand: "Apple M3 Max", model: "Mac15,9", osMajor: 27))
+        XCTAssertEqual(p.fixture, "Mac15,9.json")
+        XCTAssertFalse(p.hotspotKeys.isEmpty)
+        XCTAssertTrue(Set(p.hotspotKeys).isSubset(of: p.cpuKeys + p.gpuKeys))
+        XCTAssertTrue(p.acceptsTemperature(type: "flt ", length: 4))
+        XCTAssertTrue(p.acceptsTemperature(type: "0x666C7400", length: 4))
+        XCTAssertFalse(p.acceptsTemperature(type: "ui32", length: 4))
+        XCTAssertFalse(p.acceptsTemperature(type: "flt ", length: 3))
+        XCTAssertEqual(tables.profile(brand: "Apple M3 Pro", model: "Mac15,9", osMajor: 27)?.hotspotKeys, [])
+        XCTAssertEqual(tables.profile(brand: "Apple M3 Max", model: "Mac15,9", osMajor: 26)?.hotspotKeys, [])
+        XCTAssertNil(tables.profile(brand: "Apple M3 Max", model: "Mac15,9", osMajor: 14))
+    }
+
+    @MainActor
+    func testEveryHotspotIsBackedByAValidReadingInItsFixture() throws {
+        let profile = try XCTUnwrap(SensorTables.current.profile(brand: "Apple M3 Max", model: "Mac15,9", osMajor: 27))
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let url = directory.appendingPathComponent(try XCTUnwrap(profile.fixture))
+        let fixture = try JSONDecoder().decode(SensorFixture.self, from: Data(contentsOf: url))
+        let candidates = Set(profile.cpuKeys + profile.gpuKeys)
+        let observed = fixture.keys.compactMap { key -> String? in
+            guard candidates.contains(key.name), let bytes = key.bytes,
+                  profile.acceptsTemperature(type: key.type, length: bytes.count),
+                  let reading = SMCSensorReader.decode(bytes: bytes, type: key.type),
+                  SensorLimits.temperature.contains(reading) else { return nil }
+            return key.name
+        }
+        XCTAssertFalse(observed.isEmpty)
+        XCTAssertEqual(Set(profile.hotspotKeys), Set(observed))
+    }
+
+    func testFanFormatsRequireMatchingKeyAndWidth() {
+        let tables = SensorTables.current
+        XCTAssertTrue(tables.acceptsFan(key: "F0Tg", type: "flt ", length: 4))
+        XCTAssertTrue(tables.acceptsFan(key: "F1Mn", type: "fpe2", length: 2))
+        XCTAssertTrue(tables.acceptsFan(key: "F7md", type: "ui8\0", length: 1))
+        XCTAssertTrue(tables.acceptsFan(key: "F0Md", type: "0x75693800", length: 1))
+        XCTAssertTrue(tables.acceptsFan(key: "F7Md", type: "ui8 ", length: 1))
+        XCTAssertTrue(tables.acceptsFan(key: "FS! ", type: "ui16", length: 2))
+        XCTAssertFalse(tables.acceptsFan(key: "F0Tg", type: "ui32", length: 4))
+        XCTAssertFalse(tables.acceptsFan(key: "F0Ac", type: "flt ", length: 2))
+        XCTAssertFalse(tables.acceptsFan(key: "F0Md", type: "flag", length: 1))
+        XCTAssertFalse(tables.acceptsFan(key: "F0ZZ", type: "flt ", length: 4))
+        XCTAssertFalse(tables.acceptsFan(key: "F#Md", type: "ui8 ", length: 1))
+        XCTAssertFalse(tables.acceptsFan(key: "F8Md", type: "ui8 ", length: 1))
+    }
+
+    func testUnknownChipUsesEstimatedCPUAndDisplayOnlyGPU() {
+        let stamp = SampleStamp(epoch: 1, sampleID: 7, capturedAt: 22)
+        let discovered = AppleChipSensors.unknownGPUKeys(["Tp00", "TG0H", "Tg0a", "Tg", "Tg01", "Tg01"])
+        XCTAssertEqual(discovered, ["Tg0a", "Tg01"])
+        let gpu = discovered.map { TemperatureSensor(name: $0, valueCelsius: 66) }
+        let pair = AppleChipSensors.unknownReadings(tdie: [51, 55, .nan], gpu: gpu, stamp: stamp)
+        XCTAssertEqual(pair.cpu?.count, 2)
+        XCTAssertEqual(pair.cpu?.value, 53)
+        XCTAssertEqual(pair.cpu?.maximum, 55)
+        XCTAssertEqual(pair.cpu?.quality, .estimated)
+        XCTAssertEqual(pair.gpu?.quality, .displayOnly)
+        XCTAssertEqual(pair.cpu?.stamp, stamp)
+        XCTAssertEqual(pair.gpu?.stamp, stamp)
+        XCTAssertEqual(pair.gpu?.count, 2)
+        XCTAssertEqual(pair.cpu?.source, "PMU tdie")
+        XCTAssertTrue(pair.gpu?.source.contains("Tg") == true)
+        let missing = AppleChipSensors.unknownReadings(tdie: [.nan], gpu: [], stamp: stamp)
+        XCTAssertNil(missing.cpu)
+        XCTAssertNil(missing.gpu)
     }
 
     func testCoreKindClassificationDependsOnGeneration() {

@@ -2,14 +2,15 @@ import Foundation
 import os
 import UserNotifications
 
-/// 前台时系统默认不弹横幅也不响，必须由代理明确放行。
-private final class AlertNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+private nonisolated final class AlertNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        completionHandler([.banner, .list, .sound])
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        await AlertMonitor.handleAction(response.actionIdentifier)
     }
 }
 
@@ -17,59 +18,135 @@ private final class AlertNotificationDelegate: NSObject, UNUserNotificationCente
 final class AlertMonitor {
     private static let log = Logger(subsystem: FanitoService.appBundleID, category: "alerts")
     private static let notificationDelegate = AlertNotificationDelegate()
-    /// 告警阈值设置页允许的范围
     static let thresholdRange = 20.0...100.0
-    private static let sustainInterval: TimeInterval = 30
-    private let defaults: UserDefaults
-    private let send: (UNNotificationRequest) -> Void
-    private var lastNotification: [String: TimeInterval] = [:]
-    private var exceededSince: [String: TimeInterval] = [:]
+    static var onOpenPanel: (() -> Void)?
 
-    /// 只在确认持续越线期间加快复查，避免长期高占用让采样一直提频。
-    var needsTemperatureRefresh: Bool { exceededSince["temperature"] != nil && lastNotification["temperature"] == nil }
-    var needsVolumeRefresh: Bool { exceededSince["disk"] != nil && lastNotification["disk"] == nil }
+    static func handleAction(_ action: String) {
+        if action == UNNotificationDefaultActionIdentifier { onOpenPanel?() }
+    }
+
+    private enum Metric: String {
+        case cpu, memory, temperature, disk
+
+        var title: String {
+            switch self {
+            case .cpu: FanitoLocalization.string("CPU usage is high")
+            case .memory: FanitoLocalization.string("Memory usage is high")
+            case .temperature: FanitoLocalization.string("CPU temperature is high")
+            case .disk: FanitoLocalization.string("System disk is nearly full")
+            }
+        }
+    }
+
+    /// 投递过程中仍可能收到新的采样，分别记录连续观测和投递进度。
+    private struct Window {
+        enum Trend {
+            case normal, exceeded(since: TimeInterval), recovering(since: TimeInterval)
+        }
+        enum Delivery {
+            case ready, submitting(UUID), notified(at: TimeInterval)
+        }
+        var trend = Trend.normal
+        var delivery = Delivery.ready
+        var lastCapture: TimeInterval?
+        var lastStamp: SampleStamp?
+
+        var needsRefresh: Bool {
+            switch (trend, delivery) {
+            case (.exceeded, .ready), (.recovering, .notified): true
+            default: false
+            }
+        }
+
+        mutating func shouldSubmit(
+            _ value: Double?, threshold: Double, capturedAt: TimeInterval, stamp: SampleStamp?,
+            now: TimeInterval, repeats: Bool
+        ) -> Bool {
+            if let stamp, let lastStamp {
+                if stamp.epoch < lastStamp.epoch ||
+                    (stamp.epoch == lastStamp.epoch && stamp.sampleID <= lastStamp.sampleID) { return false }
+                if stamp.epoch != lastStamp.epoch { trend = .normal }
+            }
+            if let stamp { lastStamp = stamp }
+            guard (0...15).contains(now - capturedAt), let value, value.isFinite else {
+                // 缺测会打断连续越线或恢复，但不能当作指标已经恢复。
+                trend = .normal
+                return false
+            }
+            if let lastCapture, capturedAt <= lastCapture { return false }
+            lastCapture = capturedAt
+            guard value >= threshold else {
+                if case .ready = delivery {
+                    trend = .normal
+                } else if value < threshold - 2 {
+                    if case let .recovering(since) = trend {
+                        if capturedAt - since >= 30 {
+                            trend = .normal
+                            delivery = .ready
+                        }
+                    } else {
+                        trend = .recovering(since: capturedAt)
+                    }
+                } else {
+                    trend = .normal
+                }
+                return false
+            }
+
+            guard case let .exceeded(since) = trend else {
+                trend = .exceeded(since: capturedAt)
+                return false
+            }
+            guard capturedAt - since >= 30 else { return false }
+            switch delivery {
+            case .ready: return true
+            case .submitting: return false
+            case let .notified(at): return repeats && now - at >= 300
+            }
+        }
+    }
+
+    private let defaults: UserDefaults
+    private let submit: (UNNotificationRequest, @escaping @MainActor (Bool) -> Void) -> Void
+    private var windows: [Metric: Window] = [:]
+    var needsTemperatureRefresh: Bool { windows[.temperature]?.needsRefresh == true }
+    var needsVolumeRefresh: Bool { windows[.disk]?.needsRefresh == true }
 
     private var alertsEnabled = false
     private var repeatAlerts = false
     private var alertSounds = true
-    private var cpuThreshold = 85.0 {
-        didSet { if cpuThreshold != oldValue { reset("cpu") } }
-    }
-    private var memoryThreshold = 90.0 {
-        didSet { if memoryThreshold != oldValue { reset("memory") } }
-    }
-    private var temperatureThreshold = 80.0 {
-        didSet { if temperatureThreshold != oldValue { reset("temperature") } }
-    }
-    private var diskThreshold = 90.0 {
-        didSet { if diskThreshold != oldValue { reset("disk") } }
-    }
+    private var thresholds: [Metric: Double] = [:]
     private var defaultsObserver: NSObjectProtocol?
 
-    init(
-        defaults: UserDefaults = .standard,
-        send: ((UNNotificationRequest) -> Void)? = nil
-    ) {
-        self.defaults = defaults
+    convenience init(defaults: UserDefaults = .standard, send: ((UNNotificationRequest) -> Void)? = nil) {
         if let send {
-            self.send = send
+            self.init(defaults: defaults, submit: { request, reply in
+                send(request)
+                reply(true)
+            })
         } else {
-            // 只有真正走系统通知时才接管代理，测试注入 send 时不碰通知中心
             let center = UNUserNotificationCenter.current()
             center.delegate = Self.notificationDelegate
-            self.send = { request in
-                center.add(request) { error in
-                    if let error {
-                        Self.log.error("Alert notification not delivered: \(error.localizedDescription, privacy: .public)")
+            self.init(defaults: defaults, submit: { request, reply in
+                Task { @MainActor in
+                    do {
+                        try await center.add(request)
+                        reply(true)
+                    } catch {
+                        Self.log.error("Alert submission failed: \((error as NSError).code)")
+                        reply(false)
                     }
                 }
-            }
+            })
         }
+    }
+
+    init(defaults: UserDefaults, submit: @escaping (UNNotificationRequest, @escaping @MainActor (Bool) -> Void) -> Void) {
+        self.defaults = defaults
+        self.submit = submit
         reloadPreferences()
         defaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: defaults,
-            queue: .main
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadPreferences() }
         }
@@ -83,111 +160,94 @@ final class AlertMonitor {
         alertsEnabled = defaults.bool(forKey: PreferenceKey.notificationAlerts)
         if !alertsEnabled { resetAfterSleep() }
         repeatAlerts = defaults.bool(forKey: PreferenceKey.repeatAlerts)
-        alertSounds = defaults.object(forKey: PreferenceKey.alertSounds) == nil
-            ? true : defaults.bool(forKey: PreferenceKey.alertSounds)
-        cpuThreshold = threshold(PreferenceKey.cpuAlertThreshold, default: 85)
-        memoryThreshold = threshold(PreferenceKey.memoryAlertThreshold, default: 90)
-        temperatureThreshold = threshold(PreferenceKey.temperatureAlertThreshold, default: 80)
-        diskThreshold = threshold(PreferenceKey.diskAlertThreshold, default: 90)
+        alertSounds = defaults.object(forKey: PreferenceKey.alertSounds) as? Bool ?? true
+        let updated: [Metric: Double] = [
+            .cpu: Self.threshold(in: defaults, key: PreferenceKey.cpuAlertThreshold, fallback: 85),
+            .memory: Self.threshold(in: defaults, key: PreferenceKey.memoryAlertThreshold, fallback: 90),
+            .temperature: Self.threshold(in: defaults, key: PreferenceKey.temperatureAlertThreshold, fallback: 80),
+            .disk: Self.threshold(in: defaults, key: PreferenceKey.diskAlertThreshold, fallback: 90)
+        ]
+        for (metric, value) in updated where thresholds[metric] != value { windows[metric] = nil }
+        thresholds = updated
     }
 
-    /// 0、NaN、无穷视为没设；其余钳制到设置页的 20–100。
-    private func threshold(_ key: String, default fallback: Double) -> Double {
+    static func threshold(in defaults: UserDefaults, key: String, fallback: Double) -> Double {
         let value = defaults.double(forKey: key)
         guard value.isFinite, value != 0 else { return fallback }
-        return min(max(value, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
+        return min(max(value, thresholdRange.lowerBound), thresholdRange.upperBound)
+    }
+
+    /// 温度统一就近取整；百分比统一向下取整，以免 89.8% 看起来达到 90%。
+    static func digits(_ value: Double, temperatureUnit: TemperatureUnit?) -> String? {
+        let rounded = temperatureUnit?.display(value).rounded() ?? value.rounded(.down)
+        return Int(exactly: rounded)?.formatted(.number.grouping(.never).locale(FanitoLocalization.currentLanguage.locale))
     }
 
     func resetAfterSleep() {
-        lastNotification.removeAll()
-        exceededSince.removeAll()
+        windows.removeAll()
     }
 
     func evaluate(_ snapshot: SystemSnapshot, now: TimeInterval) {
         guard alertsEnabled else { return }
-
-        evaluate(
-            id: "cpu",
-            titleKey: "CPU usage is high",
-            value: snapshot.cpu.total,
-            threshold: cpuThreshold,
-            now: now
-        )
-        evaluate(
-            id: "memory",
-            titleKey: "Memory usage is high",
-            value: snapshot.memory.usedPercent,
-            threshold: memoryThreshold,
-            now: now
-        )
+        if snapshot.didSampleCPU {
+            let usage = snapshot.cpu.isAvailable ? snapshot.cpu.total : nil
+            evaluate(.cpu, value: usage, capturedAt: snapshot.sampledAt, now: now)
+        }
+        if snapshot.didSampleMemory {
+            let used = snapshot.memory.totalBytes > 0 ? snapshot.memory.usedPercent : nil
+            evaluate(.memory, value: used, capturedAt: snapshot.sampledAt, now: now)
+        }
         evaluateTemperature(snapshot, now: now)
         if snapshot.didSampleVolume {
-            evaluate(
-                id: "disk",
-                titleKey: "System disk is nearly full",
-                value: snapshot.volumes.first { $0.mountPath == "/" }?.usedPercent,
-                threshold: diskThreshold,
-                now: now
-            )
+            let root = snapshot.volumes.first { $0.mountPath == "/" && $0.totalBytes > 0 }
+            evaluate(.disk, value: root?.usedPercent, capturedAt: snapshot.sampledAt, now: now)
         }
     }
 
-    /// 温控单独补采时只检查温度，快照缓存不能证明读数持续越线。
     func evaluateTemperature(_ snapshot: SystemSnapshot, now: TimeInterval) {
         guard alertsEnabled, snapshot.didSampleChip else { return }
-        evaluate(
-            id: "temperature",
-            titleKey: "CPU temperature is high",
-            value: snapshot.power.cpuTemperatureCelsius,
-            threshold: temperatureThreshold,
-            now: now
-        )
+        guard let frame = snapshot.thermalFrame, let cpu = frame.cpu,
+              cpu.stamp.epoch == frame.stamp.epoch, cpu.quality != .stale else {
+            evaluate(.temperature, value: nil, capturedAt: snapshot.sampledAt, now: now)
+            return
+        }
+        evaluate(.temperature, value: cpu.value, capturedAt: cpu.stamp.capturedAt, stamp: cpu.stamp, now: now)
     }
 
     private func evaluate(
-        id: String,
-        titleKey: String,
-        value: Double?,
-        threshold: Double,
-        now: TimeInterval
+        _ metric: Metric, value: Double?, capturedAt: TimeInterval, stamp: SampleStamp? = nil, now: TimeInterval
     ) {
-        guard let value, value >= threshold else {
-            reset(id)
-            return
-        }
-
-        guard let since = exceededSince[id] else {
-            exceededSince[id] = now
-            return
-        }
-        guard now - since >= Self.sustainInterval else { return }
-
-        if let last = lastNotification[id], !repeatAlerts || now - last < 300 { return }
-        lastNotification[id] = now
-
-        // 只在生成文案时换算，触发条件和计时始终按摄氏度判断。
-        let temperatureUnit = id == "temperature" ? TemperatureUnit.read(from: defaults) : nil
+        guard let threshold = thresholds[metric],
+              windows[metric, default: Window()].shouldSubmit(
+                  value, threshold: threshold, capturedAt: capturedAt, stamp: stamp, now: now, repeats: repeatAlerts
+              ), let value else { return }
+        let temperatureUnit = metric == .temperature ? TemperatureUnit.read(from: defaults) : nil
         let unit = temperatureUnit?.symbol ?? "%"
-        let reading = temperatureUnit?.display(value) ?? value
-        let limit = temperatureUnit?.display(threshold) ?? threshold
+        guard let reading = Self.digits(value, temperatureUnit: temperatureUnit),
+              let limit = Self.digits(threshold, temperatureUnit: temperatureUnit) else { return }
         let content = UNMutableNotificationContent()
-        content.title = FanitoLocalization.string(titleKey)
+        content.title = metric.title
         content.body = FanitoLocalization.format(
-            "Now at %@%@; the configured threshold is %@%@.",
-            // 向下取整，和设置里的「现在」一致
-            String(Int(reading.rounded(.down))),
-            unit,
-            String(Int(limit.rounded())),
-            unit
+            "Now at %@%@; the configured threshold is %@%@.", reading, unit, limit, unit
         )
-        if alertSounds {
-            content.sound = .default
+        if alertSounds { content.sound = .default }
+        let request = UNNotificationRequest(identifier: "fanito.\(metric.rawValue).threshold", content: content, trigger: nil)
+        let attempt = UUID()
+        let previous = windows[metric]?.delivery ?? .ready
+        windows[metric]?.delivery = .submitting(attempt)
+        submit(request) { [weak self] success in
+            // 睡眠、改阈值或关闭提醒后，旧投递的回执不能改写新一轮状态。
+            guard let self, case .submitting(attempt) = self.windows[metric]?.delivery else { return }
+            self.windows[metric]?.delivery = success ? .notified(at: now) : previous
         }
-        send(UNNotificationRequest(identifier: "fanito.\(id).\(now)", content: content, trigger: nil))
     }
 
-    private func reset(_ id: String) {
-        lastNotification.removeValue(forKey: id)
-        exceededSince.removeValue(forKey: id)
+    /// 安全故障由服务确认，不等指标阈值窗口，也不申请新的系统权限。
+    func notifyFanFault() {
+        let content = UNMutableNotificationContent()
+        content.title = FanitoLocalization.string("Fan fault detected")
+        content.body = FanitoLocalization.string("Fan control was interrupted. Open Fanito to check the fans.")
+        if alertSounds { content.sound = .default }
+        submit(UNNotificationRequest(identifier: "fanito.fan.fault", content: content, trigger: nil)) { _ in }
     }
 }

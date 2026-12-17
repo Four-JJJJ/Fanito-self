@@ -28,199 +28,143 @@ IOHIDEventRef IOHIDServiceClientCopyEvent(IOHIDServiceClientRef service, int64_t
 CFTypeRef IOHIDServiceClientCopyProperty(IOHIDServiceClientRef service, CFStringRef property);
 IOHIDFloat IOHIDEventGetFloatValue(IOHIDEventRef event, int32_t field);
 
+typedef enum {
+    FanitoCPU, FanitoGPU, FanitoTdie, FanitoNAND, FanitoGroupCount
+} FanitoHIDGroup;
+
 typedef struct {
     IOHIDEventSystemClientRef client;
     CFArrayRef services;
-    IOHIDServiceClientRef *cpuServices;
-    CFIndex cpuCount;
-    IOHIDServiceClientRef *gpuServices;
-    CFIndex gpuCount;
-    // 与代际无关的保底：PMU tdie 与 NAND 温度服务
-    IOHIDServiceClientRef *tdieServices;
-    CFIndex tdieCount;
-    IOHIDServiceClientRef *nandServices;
-    CFIndex nandCount;
+    IOHIDServiceClientRef *list[FanitoGroupCount];
+    CFIndex count[FanitoGroupCount];
 } FanitoHIDTemperatureCache;
 
 static void FanitoReleaseHIDTemperatureCache(FanitoHIDTemperatureCache cache) {
-    free(cache.cpuServices);
-    free(cache.gpuServices);
-    free(cache.tdieServices);
-    free(cache.nandServices);
+    for (int i = 0; i < FanitoGroupCount; i++) free(cache.list[i]);
     if (cache.services) CFRelease(cache.services);
     if (cache.client) CFRelease(cache.client);
 }
 
-static FanitoHIDTemperatureCache FanitoCreateHIDTemperatureCache(void) {
+static FanitoHIDTemperatureCache FanitoCreateHIDTemperatureCache(BOOL storage) {
     FanitoHIDTemperatureCache cache = {0};
     NSDictionary *matching = @{
         @"PrimaryUsagePage": @(0xff00),
         @"PrimaryUsage": @(0x0005),
     };
     cache.client = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
-    if (cache.client == NULL) {
-        return cache;
-    }
+    if (cache.client == NULL) return cache;
     IOHIDEventSystemClientSetMatching(cache.client, (__bridge CFDictionaryRef)matching);
     cache.services = IOHIDEventSystemClientCopyServices(cache.client);
     if (cache.services == NULL) return cache;
 
     CFIndex total = CFArrayGetCount(cache.services);
-    IOHIDServiceClientRef *cpuList = total > 0 ? calloc((size_t)total, sizeof(IOHIDServiceClientRef)) : NULL;
-    IOHIDServiceClientRef *gpuList = total > 0 ? calloc((size_t)total, sizeof(IOHIDServiceClientRef)) : NULL;
-    IOHIDServiceClientRef *tdieList = total > 0 ? calloc((size_t)total, sizeof(IOHIDServiceClientRef)) : NULL;
-    IOHIDServiceClientRef *nandList = total > 0 ? calloc((size_t)total, sizeof(IOHIDServiceClientRef)) : NULL;
-    CFIndex cpuCount = 0;
-    CFIndex gpuCount = 0;
-    CFIndex tdieCount = 0;
-    CFIndex nandCount = 0;
-
     for (CFIndex index = 0; index < total; index++) {
         IOHIDServiceClientRef service = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(cache.services, index);
-        CFTypeRef property = IOHIDServiceClientCopyProperty(service, CFSTR("Product"));
-        NSString *name = property == NULL ? nil : CFBridgingRelease(property);
-        if ([name isKindOfClass:NSString.class]) {
-            if (([name hasPrefix:@"pACC MTR Temp"] || [name hasPrefix:@"eACC MTR Temp"]) && cpuList != NULL) {
-                cpuList[cpuCount++] = service;
-            } else if ([name hasPrefix:@"GPU MTR Temp"] && gpuList != NULL) {
-                gpuList[gpuCount++] = service;
-            } else if ([name hasPrefix:@"PMU tdie"] && tdieList != NULL) {
-                tdieList[tdieCount++] = service;
-            } else if ([name hasPrefix:@"NAND CH"] && nandList != NULL) {
-                nandList[nandCount++] = service;
-            }
-        }
+        NSString *name = CFBridgingRelease(IOHIDServiceClientCopyProperty(service, CFSTR("Product")));
+        if (![name isKindOfClass:NSString.class]) continue;
+        FanitoHIDGroup group;
+        if ([name hasPrefix:@"pACC MTR Temp"] || [name hasPrefix:@"eACC MTR Temp"]) group = FanitoCPU;
+        else if ([name hasPrefix:@"GPU MTR Temp"]) group = FanitoGPU;
+        else if ([name hasPrefix:@"PMU tdie"]) group = FanitoTdie;
+        else if ([name hasPrefix:@"NAND CH"]) group = FanitoNAND;
+        else continue;
+        if ((group == FanitoNAND) != storage) continue;
+        if (!cache.list[group]) cache.list[group] = calloc((size_t)total, sizeof(IOHIDServiceClientRef));
+        if (cache.list[group]) cache.list[group][cache.count[group]++] = service;
     }
-    cache.cpuServices = cpuList;
-    cache.cpuCount = cpuCount;
-    cache.gpuServices = gpuList;
-    cache.gpuCount = gpuCount;
-    cache.tdieServices = tdieList;
-    cache.tdieCount = tdieCount;
-    cache.nandServices = nandList;
-    cache.nandCount = nandCount;
     return cache;
 }
 
-static double FanitoAverageHIDTemperature(IOHIDServiceClientRef *services, CFIndex count) {
-    if (services == NULL || count <= 0) {
-        return NAN;
+NSArray<NSNumber *> *FanitoHIDValidTemperatures(NSInteger count, double (^read)(NSInteger index)) {
+    NSMutableArray<NSNumber *> *values = [NSMutableArray array];
+    for (NSInteger i = 0; i < count; i++) {
+        double value = read(i);
+        if (value >= 10 && value <= 120) [values addObject:@(value)];
     }
-    double sum = 0;
-    CFIndex valid = 0;
-    const int32_t field = FanitoIOHIDEventFieldBase(FanitoIOHIDEventTypeTemperature);
-    for (CFIndex index = 0; index < count; index++) {
-        IOHIDEventRef event = IOHIDServiceClientCopyEvent(services[index], FanitoIOHIDEventTypeTemperature, 0, 0);
-        if (event == NULL) {
-            continue;
-        }
-        double value = IOHIDEventGetFloatValue(event, field);
-        CFRelease(event);
-        if (value >= 10 && value <= 120) {
-            sum += value;
-            valid++;
-        }
-    }
-    return valid > 0 ? sum / (double)valid : NAN;
+    return values;
 }
 
-static os_unfair_lock FanitoHIDLock = OS_UNFAIR_LOCK_INIT;
-static FanitoHIDTemperatureCache FanitoHIDCache;
-static NSTimeInterval FanitoHIDNextProbe;
-// 分别记录 MTR CPU、tdie、GPU 是否出现过：兜底的 tdie 不能顶替 MTR 的发现状态。
-static BOOL FanitoHadMTR, FanitoHadTdie, FanitoHadGPU, FanitoHadNAND;
-
-// 「曾经读到过的组现在读不出」触发的快速重查退避：2→4→…→60 秒，该读到的组都读到了就复位到 2 秒。
-// 每类读数各记一份，免得 CPU/GPU 读到了把 tdie 或 NAND 的退避冲掉。
 typedef struct {
+    BOOL seen;
     BOOL armed;
     double delay;
 } FanitoHIDRecheck;
-static FanitoHIDRecheck FanitoChipRecheck = {NO, 2}, FanitoTdieRecheck = {NO, 2}, FanitoNANDRecheck = {NO, 2};
 
-// 调用时必须持有 FanitoHIDLock。
-static void FanitoNoteHIDRecheckLocked(FanitoHIDRecheck *recheck, BOOL missing, NSTimeInterval now) {
-    if (!missing) {
-        recheck->armed = NO;
-        recheck->delay = 2;
-    } else if (!recheck->armed) {
-        FanitoHIDNextProbe = fmin(FanitoHIDNextProbe, now + recheck->delay);
-        recheck->armed = YES;
-    }
-}
+typedef struct {
+    os_unfair_lock lock;
+    FanitoHIDTemperatureCache cache;
+    NSTimeInterval nextProbe;
+    FanitoHIDRecheck rechecks[FanitoGroupCount];
+} FanitoHIDContext;
 
-// 快速重查真的执行了：还读不出的话下一轮等更久。
-static void FanitoBackOffArmedRechecksLocked(void) {
-    FanitoHIDRecheck *all[] = {&FanitoChipRecheck, &FanitoTdieRecheck, &FanitoNANDRecheck};
-    for (size_t index = 0; index < sizeof(all) / sizeof(all[0]); index++) {
-        if (all[index]->armed) {
-            all[index]->armed = NO;
-            all[index]->delay = fmin(all[index]->delay * 2, 60);
-        }
-    }
-}
+// NAND 慢读不能持有芯片温度的锁或换掉热路径的服务指针。
+static FanitoHIDContext FanitoChipContext = {.lock = OS_UNFAIR_LOCK_INIT};
+static FanitoHIDContext FanitoStorageContext = {.lock = OS_UNFAIR_LOCK_INIT};
 
 double FanitoHIDProbeDelay(BOOL hasMTR, BOOL hasTdie, BOOL hasGPU) {
-    // MTR CPU 与 GPU 都找到才停止探测；缺 MTR 或缺 GPU 的机型是常态（如只有 tdie），低频复查
     if (hasMTR && hasGPU) return INFINITY;
     return hasMTR || hasTdie ? 300 : 60;
 }
 
-// 调用时必须持有 FanitoHIDLock。
-static void FanitoRefreshHIDCacheLocked(NSTimeInterval now) {
-    if (now < FanitoHIDNextProbe) return;
-    FanitoBackOffArmedRechecksLocked();
-    FanitoHIDTemperatureCache fresh = FanitoCreateHIDTemperatureCache();
-    if (fresh.cpuCount || fresh.gpuCount || fresh.tdieCount || fresh.nandCount) {
-        FanitoReleaseHIDTemperatureCache(FanitoHIDCache);
-        FanitoHIDCache = fresh;
-        FanitoHadMTR |= fresh.cpuCount > 0;
-        FanitoHadTdie |= fresh.tdieCount > 0;
-        FanitoHadGPU |= fresh.gpuCount > 0;
-        FanitoHadNAND |= fresh.nandCount > 0;
-        FanitoHIDNextProbe = now + FanitoHIDProbeDelay(fresh.cpuCount > 0, fresh.tdieCount > 0, fresh.gpuCount > 0);
+static void FanitoRefreshHIDCacheLocked(FanitoHIDContext *context, BOOL storage, NSTimeInterval now) {
+    if (now < context->nextProbe) return;
+    FanitoHIDTemperatureCache fresh = FanitoCreateHIDTemperatureCache(storage);
+    BOOL found = NO;
+    for (int i = 0; i < FanitoGroupCount; i++) {
+        FanitoHIDRecheck *recheck = &context->rechecks[i];
+        if (recheck->armed) {
+            recheck->armed = NO;
+            recheck->delay = fmin(recheck->delay * 2, 60);
+        }
+        if (fresh.count[i]) {
+            found = YES;
+            recheck->seen = YES;
+        }
+    }
+    if (found) {
+        FanitoReleaseHIDTemperatureCache(context->cache);
+        context->cache = fresh;
+        context->nextProbe = storage ? INFINITY :
+            now + FanitoHIDProbeDelay(fresh.count[FanitoCPU] > 0, fresh.count[FanitoTdie] > 0, fresh.count[FanitoGPU] > 0);
     } else {
-        // 部分机型只有 SMC 温度键；空匹配低频复查，连接失败则尽快重试。
-        FanitoHIDNextProbe = now + (fresh.services && !FanitoHIDCache.services ? 60 : 2);
+        context->nextProbe = now + (fresh.services && !context->cache.services ? 60 : 2);
         FanitoReleaseHIDTemperatureCache(fresh);
     }
 }
 
-void FanitoAppleSiliconChipTemperatures(double *outCPUCelsius, double *outGPUCelsius) {
-    // 服务指针由 services 数组持有，重建和读取期间不能并发释放。
-    os_unfair_lock_lock(&FanitoHIDLock);
+static NSArray<NSNumber *> *FanitoHIDTemperatures(FanitoHIDGroup group) {
+    BOOL storage = group == FanitoNAND;
+    FanitoHIDContext *context = storage ? &FanitoStorageContext : &FanitoChipContext;
+    os_unfair_lock_lock(&context->lock);
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    FanitoRefreshHIDCacheLocked(now);
-
-    double cpu = FanitoAverageHIDTemperature(FanitoHIDCache.cpuServices, FanitoHIDCache.cpuCount);
-    double gpu = FanitoAverageHIDTemperature(FanitoHIDCache.gpuServices, FanitoHIDCache.gpuCount);
-    // 唤醒后服务可能分批出现，曾经读到过的组消失也要尽快重查（带退避）。
-    FanitoNoteHIDRecheckLocked(&FanitoChipRecheck, (FanitoHadMTR && isnan(cpu)) || (FanitoHadGPU && isnan(gpu)), now);
-    os_unfair_lock_unlock(&FanitoHIDLock);
-
-    if (outCPUCelsius) *outCPUCelsius = cpu;
-    if (outGPUCelsius) *outGPUCelsius = gpu;
+    FanitoRefreshHIDCacheLocked(context, storage, now);
+    const int32_t field = FanitoIOHIDEventFieldBase(FanitoIOHIDEventTypeTemperature);
+    NSArray<NSNumber *> *values = FanitoHIDValidTemperatures(context->cache.count[group], ^double(NSInteger index) {
+        IOHIDServiceClientRef service = context->cache.list[group][index];
+        IOHIDEventRef event = IOHIDServiceClientCopyEvent(service, FanitoIOHIDEventTypeTemperature, 0, 0);
+        if (!event) return NAN;
+        double value = IOHIDEventGetFloatValue(event, field);
+        CFRelease(event);
+        return value;
+    });
+    // 各组独立退避，避免 GPU 恢复时抹掉 CPU 的重探测状态。
+    FanitoHIDRecheck *recheck = &context->rechecks[group];
+    if (values.count) {
+        recheck->armed = NO;
+        recheck->delay = 2;
+    } else if (recheck->seen && !recheck->armed) {
+        recheck->delay = fmax(2, recheck->delay);
+        context->nextProbe = fmin(context->nextProbe, now + recheck->delay);
+        recheck->armed = YES;
+    }
+    os_unfair_lock_unlock(&context->lock);
+    return values;
 }
 
-double FanitoHIDTdieTemperature(void) {
-    os_unfair_lock_lock(&FanitoHIDLock);
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    FanitoRefreshHIDCacheLocked(now);
-    double value = FanitoAverageHIDTemperature(FanitoHIDCache.tdieServices, FanitoHIDCache.tdieCount);
-    FanitoNoteHIDRecheckLocked(&FanitoTdieRecheck, FanitoHadTdie && isnan(value), now);
-    os_unfair_lock_unlock(&FanitoHIDLock);
-    return value;
-}
-
-double FanitoHIDNANDTemperature(void) {
-    os_unfair_lock_lock(&FanitoHIDLock);
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    FanitoRefreshHIDCacheLocked(now);
-    double value = FanitoAverageHIDTemperature(FanitoHIDCache.nandServices, FanitoHIDCache.nandCount);
-    FanitoNoteHIDRecheckLocked(&FanitoNANDRecheck, FanitoHadNAND && isnan(value), now);
-    os_unfair_lock_unlock(&FanitoHIDLock);
-    return value;
-}
+NSArray<NSNumber *> *FanitoHIDCPUTemperatures(void) { return FanitoHIDTemperatures(FanitoCPU); }
+NSArray<NSNumber *> *FanitoHIDGPUTemperatures(void) { return FanitoHIDTemperatures(FanitoGPU); }
+NSArray<NSNumber *> *FanitoHIDTdieTemperatures(void) { return FanitoHIDTemperatures(FanitoTdie); }
+NSArray<NSNumber *> *FanitoHIDNANDTemperatures(void) { return FanitoHIDTemperatures(FanitoNAND); }
 
 NSArray<NSDictionary<NSString *, id> *> *FanitoHIDTemperatureServiceReadings(void) {
     NSMutableArray<NSDictionary<NSString *, id> *> *readings = [NSMutableArray array];
@@ -295,11 +239,17 @@ BOOL FanitoNVMeValidCelsius(uint16_t kelvin, double *outCelsius) {
     return YES;
 }
 
-static BOOL FanitoNVMeIsInternal(io_service_t service) {
+int32_t FanitoNVMeLocation(id location) {
+    if ([location isEqual:@"Internal"]) return 1;
+    if ([location isEqual:@"External"]) return 2;
+    return 0;
+}
+
+static int32_t FanitoNVMeServiceLocation(io_service_t service) {
     CFTypeRef property = IORegistryEntryCreateCFProperty(service, CFSTR("Protocol Characteristics"), kCFAllocatorDefault, 0);
     NSDictionary *characteristics = property == NULL ? nil : CFBridgingRelease(property);
-    if (![characteristics isKindOfClass:NSDictionary.class]) return NO;
-    return [characteristics[@"Physical Interconnect Location"] isEqual:@"Internal"];
+    if (![characteristics isKindOfClass:NSDictionary.class]) return 0;
+    return FanitoNVMeLocation(characteristics[@"Physical Interconnect Location"]);
 }
 
 BOOL FanitoNVMeSelectSource(NSUInteger internalCount, NSUInteger externalCount, BOOL (^read)(BOOL isInternal, NSUInteger index), BOOL *outIsInternal, NSUInteger *outIndex) {
@@ -327,16 +277,18 @@ static BOOL FanitoReadNVMeSMART(IONVMeSMARTInterface **smart, double *outTempera
     return YES;
 }
 
-BOOL FanitoNVMeSMARTRead(double *outTemperatureCelsius, uint8_t *outCriticalWarning, BOOL *outIsInternal) {
+BOOL FanitoNVMeSMARTRead(double *outTemperatureCelsius, uint8_t *outCriticalWarning, int32_t *outLocation, uint64_t *outDeviceID) {
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     // 只缓存内置盘，外置盘每次重新枚举，拔掉或换盘后不会粘住。有内置盘时不会读外置盘。
     static IONVMeSMARTInterface **cachedSmart = NULL;
+    static uint64_t cachedDeviceID = 0;
 
     os_unfair_lock_lock(&lock);
     if (cachedSmart != NULL) {
         if (FanitoReadNVMeSMART(cachedSmart, outTemperatureCelsius, outCriticalWarning)) {
+            *outLocation = 1;
+            *outDeviceID = cachedDeviceID;
             os_unfair_lock_unlock(&lock);
-            if (outIsInternal != NULL) *outIsInternal = YES; // 只缓存内置盘
             return YES;
         }
         (*cachedSmart)->Release(cachedSmart);
@@ -352,13 +304,12 @@ BOOL FanitoNVMeSMARTRead(double *outTemperatureCelsius, uint8_t *outCriticalWarn
     NSMutableArray<NSNumber *> *external = [NSMutableArray array];
     io_service_t candidate = IOIteratorNext(iterator);
     while (candidate != IO_OBJECT_NULL) {
-        [FanitoNVMeIsInternal(candidate) ? internal : external addObject:@(candidate)];
+        [FanitoNVMeServiceLocation(candidate) == 1 ? internal : external addObject:@(candidate)];
         candidate = IOIteratorNext(iterator);
     }
     IOObjectRelease(iterator);
 
     __block IONVMeSMARTInterface **picked = NULL;
-    __block BOOL pickedInternal = NO;
     BOOL found = FanitoNVMeSelectSource(internal.count, external.count, ^BOOL(BOOL isInternal, NSUInteger index) {
         io_service_t service = (io_service_t)(isInternal ? internal : external)[index].unsignedIntValue;
         IONVMeSMARTInterface **smart = FanitoCreateNVMeSMARTInterface(service);
@@ -368,20 +319,21 @@ BOOL FanitoNVMeSMARTRead(double *outTemperatureCelsius, uint8_t *outCriticalWarn
             return NO;
         }
         picked = smart;
-        pickedInternal = isInternal;
+        *outLocation = isInternal ? 1 : FanitoNVMeServiceLocation(service);
+        if (IORegistryEntryGetRegistryEntryID(service, outDeviceID) != KERN_SUCCESS) *outDeviceID = 0;
         return YES;
     }, NULL, NULL);
     for (NSNumber *entry in [internal arrayByAddingObjectsFromArray:external]) {
         IOObjectRelease((io_service_t)entry.unsignedIntValue);
     }
-    if (found && outIsInternal != NULL) *outIsInternal = pickedInternal;
     if (picked != NULL) {
-        if (pickedInternal) {
+        if (*outLocation == 1 && *outDeviceID != 0) {
             os_unfair_lock_lock(&lock);
             if (cachedSmart != NULL) {
                 (*cachedSmart)->Release(cachedSmart);
             }
             cachedSmart = picked;
+            cachedDeviceID = *outDeviceID;
             os_unfair_lock_unlock(&lock);
         } else {
             (*picked)->Release(picked);

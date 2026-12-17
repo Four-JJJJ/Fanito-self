@@ -41,8 +41,75 @@ nonisolated final class FakeHelper: FanHelperControlling, @unchecked Sendable {
     private var _writeGate: Gate?
     private var _buildGate: Gate?
     private var _restoreGate: Gate?
+    private var _statusGate: Gate?
+    private var _statusCalls = 0
     private var _buildError: Error?
-    private var _reportedBuild = "1"
+    private var _reportedBuild = HelperLaunchBuild.sanitized(
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    )
+    private var generation: UInt64 = 1
+    private let lease = UUID()
+    private var samples: [SampleStamp] = []
+    private var renewSamples: [SampleStamp] = []
+    private var requests: [Bool] = []
+    private var renewOutcomes: [Error?] = []
+    private var phase = ControlPhase.released
+    var connectionGeneration: UInt64 { lock.withLock { generation } }
+    var explicitRequests: [Bool] { lock.withLock { requests } }
+    var writeSamples: [SampleStamp] { lock.withLock { samples } }
+    var renewals: [SampleStamp] { lock.withLock { renewSamples } }
+
+    func queueRenewals(_ outcomes: Error?...) {
+        lock.withLock { renewOutcomes += outcomes }
+    }
+
+    func disconnect() {
+        lock.withLock {
+            generation += 1
+            phase = .released
+        }
+        onConnectionReset?()
+    }
+
+    func verifySession() async throws -> ControlReceipt {
+        let build = try await runningBuild()
+        return lock.withLock {
+            ControlReceipt(requestID: UUID(), build: build, lease: lease, generation: generation, phase: phase)
+        }
+    }
+
+    func restoreBeforeMigration() async throws {
+        try await restoreAutomatic()
+        lock.withLock { generation += 1 }
+    }
+
+    var statusCalls: Int { lock.withLock { _statusCalls } }
+
+    var statusGate: Gate? {
+        get { lock.withLock { _statusGate } }
+        set { lock.withLock { _statusGate = newValue } }
+    }
+
+    func status() async throws -> ControlReceipt {
+        let (gate, receipt) = lock.withLock {
+            _statusCalls += 1
+            // 模拟服务睡前已独立交还，唤醒后的查询回复可被测试挂起。
+            phase = .released
+            return (_statusGate, ControlReceipt(requestID: UUID(), build: _reportedBuild, lease: lease,
+                                                generation: generation, phase: phase))
+        }
+        if let gate { await gate.wait() }
+        return receipt
+    }
+
+    func renew(sample: SampleStamp) async throws -> ControlReceipt {
+        try lock.withLock {
+            renewSamples.append(sample)
+            if !renewOutcomes.isEmpty, let failure = renewOutcomes.removeFirst() { throw failure }
+            return ControlReceipt(requestID: UUID(), build: _reportedBuild, lease: lease, generation: generation,
+                                  phase: phase, targets: _writes.last ?? [:], sample: sample)
+        }
+    }
 
     var onConnectionReset: (@Sendable () -> Void)? {
         get { lock.withLock { _onConnectionReset } }
@@ -77,7 +144,7 @@ nonisolated final class FakeHelper: FanHelperControlling, @unchecked Sendable {
         set { lock.withLock { _buildError = newValue } }
     }
 
-    /// 服务自报的构建号；默认和测试宿主 App 的构建号（1）一致。
+    /// 服务自报的构建号；默认和测试宿主 App 的构建号一致。
     var reportedBuild: String {
         get { lock.withLock { _reportedBuild } }
         set { lock.withLock { _reportedBuild = newValue } }
@@ -94,22 +161,32 @@ nonisolated final class FakeHelper: FanHelperControlling, @unchecked Sendable {
 
     func setExpectedFanCount(_ count: Int) {}
 
-    func setFanTargets(_ targets: [Int: Float]) async throws {
+    func apply(_ targets: [Int: Float], sample: SampleStamp, explicit: Bool) async throws -> ControlReceipt {
         let gate = lock.withLock { () -> Gate? in
+            samples.append(sample)
+            requests.append(explicit)
+            phase = .applying
             _writes.append(targets)
             return _writeGate
         }
         if let gate { await gate.wait() }
         let outcome = lock.withLock { () -> Error? in writeOutcomes.isEmpty ? nil : writeOutcomes.removeFirst() }
         if let outcome { throw outcome }
+        return lock.withLock {
+            if phase == .applying { phase = .controlled }
+            return ControlReceipt(requestID: UUID(), build: _reportedBuild, lease: lease, generation: generation,
+                                  phase: .controlled, targets: targets, modes: targets.mapValues { _ in 1 }, sample: sample)
+        }
     }
 
     func restoreAutomatic() async throws {
         let (outcome, gate) = lock.withLock { () -> (Error?, Gate?) in
             _restores += 1
+            phase = .releasing
             return (restoreOutcomes.isEmpty ? nil : restoreOutcomes.removeFirst(), _restoreGate)
         }
         if let gate { await gate.wait() }
+        lock.withLock { phase = outcome == nil ? .released : .recoveryRequired }
         if let outcome { throw outcome }
     }
 

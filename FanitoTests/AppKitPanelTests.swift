@@ -52,7 +52,7 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertNotNil(SettingsSection.fans.icon?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular)))
     }
 
-    func testFanBarUsesActualRPMAndNeutralColorsInBothAppearances() throws {
+    func testFanSpeedBarUsesActualRPMAndNeutralColorsInBothAppearances() throws {
         let card = FanReadoutCard(frame: NSRect(x: 0, y: 0, width: 172, height: FanReadoutCard.height))
         let fan = FanUsage(index: 0, name: "Fan", revolutionsPerMinute: 2000, minimumRPM: 1000, maximumRPM: 5000)
         card.update(fan: fan, count: 1, target: 4000, mirrored: false, active: false)

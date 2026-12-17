@@ -1,6 +1,19 @@
 import AppKit
 import QuartzCore
 
+extension FanController {
+    var controlWarning: String? {
+        if let lastError { return lastError }
+        switch phase {
+        case .recoveryRequired:
+            return FanitoLocalization.string(fans.contains { $0.isManual == true }
+                ? "The fans are still in manual mode." : "The hand-back to macOS has not been confirmed.")
+        case .unknown: return FanitoLocalization.string("Fan control status is unknown.")
+        default: return nil
+        }
+    }
+}
+
 /// 控制服务未安装、待批准或不可用时常驻，不能关闭。
 final class FanServiceCard: NSView {
     override var isFlipped: Bool { true }
@@ -111,9 +124,11 @@ final class FanServiceCard: NSView {
 final class FanErrorCard: NSView {
     override var isFlipped: Bool { true }
     let message: String
+    let persistent: Bool
 
-    init(message: String, onDismiss: @escaping () -> Void) {
+    init(message: String, persistent: Bool = false, onDismiss: @escaping () -> Void) {
         self.message = message
+        self.persistent = persistent
         super.init(frame: NSRect(x: 0, y: 0, width: 368, height: 40))
         let symbol = NSImageView(frame: NSRect(x: 12, y: 10, width: 20, height: 20))
         symbol.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: nil)?
@@ -124,15 +139,16 @@ final class FanErrorCard: NSView {
         label.textColor = FanitoPalette.foreground
         label.font = .fanito(ofSize: 12)
         label.enableNoticeCopy()
-        let width = bounds.width - 80
+        let width = bounds.width - (persistent ? 52 : 80)
         let measured = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude))
         let height = max(20, ceil(measured?.height ?? label.fittingSize.height))
         label.frame = NSRect(x: 40, y: 10, width: width, height: height)
         addSubview(label)
+        setFrameSize(NSSize(width: bounds.width, height: height + 20))
+        guard !persistent else { return }
         let dismiss = noticeIcon("xmark", title: "Dismiss", radius: 10, action: onDismiss)
         dismiss.frame = NSRect(x: bounds.width - 32, y: 10, width: 20, height: 20)
         addSubview(dismiss)
-        setFrameSize(NSSize(width: bounds.width, height: height + 20))
     }
 
     @available(*, unavailable)
