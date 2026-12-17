@@ -53,9 +53,11 @@ struct ControlStateMachine {
     }
 
     mutating func beginWrite(_ sample: SampleStamp) {
+        // 已在控制中、只是按曲线换目标：回执回来前风扇仍按已确认的转速在转，保持 controlled，面板不闪「尚未生效」
+        let retarget = phase == .controlled && !forceWrite && policy == .soft
         writeInFlight = true
         forceWrite = false
-        transition(to: .applying)
+        if !retarget { transition(to: .applying) }
         sent(sample)
     }
 

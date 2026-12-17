@@ -1872,6 +1872,25 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(helper.explicitRequests, [true, true])
     }
 
+    func testPresetRetargetKeepsConfirmedStateUntilReceipt() async throws {
+        // 曲线按温度换目标时，回执回来前风扇仍按已确认的转速在转；曾每次都闪一下「尚未生效 / 正在应用」，风扇卡片的目标也跟着消失
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        try await waitUntil { controller.phase == .controlled && !controller.confirmedTargets.isEmpty }
+        let confirmed = controller.confirmedTargets
+        let gate = Gate()
+        defer { gate.open() }
+        helper.writeGate = gate
+        let writes = helper.writes.count
+        controller.update(with: snapshot(fans: [fan(0, manual: true), fan(1, manual: true)], celsius: 90, forceTest: true))
+        try await waitUntil { helper.writes.count == writes + 1 }
+        XCTAssertEqual(controller.phase, .controlled)
+        XCTAssertEqual(controller.confirmedTargets, confirmed)
+        gate.open()
+        try await waitUntil { !controller.confirmedTargets.isEmpty && controller.confirmedTargets != confirmed }
+        XCTAssertEqual(controller.phase, .controlled)
+    }
+
     func testPresetInfoLineKeepsItsHeightWhileReadingsChange() async throws {
         // 英文、俄文这一行曾在「按某温度调节 + 已确认转速」时折成两行，下发新转速的那一下变成「正在应用」只剩一行，面板跟着一抽一放
         let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -1895,11 +1914,14 @@ final class FanControllerTests: XCTestCase {
         }
         for celsius in stride(from: 45.0, through: 95, by: 5) {
             controller.update(with: snapshot(fans: [fan(0, manual: true), fan(1, manual: true)], celsius: celsius, forceTest: true))
-            // 温度一变就下发新转速，这一下是「正在应用」，等硬件确认后才回到「按某温度调节」
-            record("\(celsius) \(controller.phase)")
+            record("\(celsius) sent")
             try await waitUntil { controller.phase == .controlled && controller.controlTemperature == celsius }
             record("\(celsius) \(controller.phase)")
         }
+        // 换预设到硬件确认前是「尚未生效 / 正在应用」
+        controller.selectPreset(.builtIn(.quiet))
+        record("switch \(controller.phase)")
+        try await waitUntil { controller.phase == .controlled }
         XCTAssertTrue(heights[.english]?.keys.contains { $0.hasSuffix("applying") } == true, "要覆盖到正在应用的那一下")
         XCTAssertEqual(heights.count, AppLanguage.allCases.count)
         for (language, values) in heights {
