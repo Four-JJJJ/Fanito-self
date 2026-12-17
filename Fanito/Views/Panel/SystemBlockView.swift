@@ -38,7 +38,7 @@ final class SystemBlockView: NSView {
         switch id {
         case .cpu: chart = CoreBarsGraphic(frame: rect)
         case .memory: chart = MemoryCellsGraphic(frame: rect)
-        case .power: chart = PowerFlowGraphic(frame: rect)
+        case .power: chart = PowerFlowGraphic(frame: PowerFlowGraphic.frameInBlock)
         case .gpu, .network, .storage:
             let clip = NSView(frame: rect)
             clip.wantsLayer = true
@@ -124,6 +124,8 @@ final class SystemBlockView: NSView {
         guard bounds.contains(point) else { clearHover(); return }
         setHover(true)
         let next = chart.frame.contains(point) ? CGPoint(x: point.x - chart.frame.minX, y: point.y - chart.frame.minY) : nil
+        // 电源图的观察倾角跟着鼠标连续变，不等下面的格子变化
+        (chart as? PowerFlowGraphic)?.pointer = next
         let previous = cursor
         cursor = next
         // 每个采样格只改一次高亮，鼠标在格内移动不重排图层。
