@@ -77,7 +77,6 @@ actor SystemSampler {
     private var lastVolumeSample: TimeInterval?
     private var lastDriveRequest: SampleStamp?
     private var lastBatteryHealthSample: TimeInterval?
-    private var lastLiveThermalSample: TimeInterval?
 
     private let peripheralInterval: TimeInterval = 5
     private let driveHealthInterval: TimeInterval = 5 * 60
@@ -326,16 +325,13 @@ extension SystemSampler {
         hostIdentity = host
         let force = forceSlowMetrics || afterWake
         let refresh = !controlOnly && (force || shouldRefresh(lastPeripheralSample, at: uptime, interval: peripheralInterval))
-        let thermalInterval = control.needsLiveChipTemperature || livePower
-            ? FanThermalDemand.liveChipInterval - 0.1 : peripheralInterval
-        let readChip = demand.chip && (force || controlOnly ||
-            shouldRefresh(lastLiveThermalSample, at: uptime, interval: thermalInterval))
+        // 芯片温度每次采样都读（实测每次约 0.45 ms CPU），温度曲线和读数才能每秒往前走
+        let readChip = demand.chip
         var frame = ThermalFrame(stamp: stamp, cpu: cachedFrame?.cpu, gpu: cachedFrame?.gpu,
                                  ssd: cachedDrive?.reading, battery: cachedFrame?.battery)
         if readChip {
             (frame.cpu, frame.gpu) = sampleTemperatures(host: host, stamp: stamp)
             frame.battery = sampleBatteryTemperature(stamp: stamp)
-            lastLiveThermalSample = uptime
         }
         if probes == nil, readChip || control.needsFanControlState || isPanelVisible {
             frame.pressure = ThermalPressure(rawValue: Int(FanitoThermalPressureLevel()))

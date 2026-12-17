@@ -150,8 +150,8 @@ final class SamplingPipelineTests: XCTestCase {
 }
 
 extension SamplingPipelineTests {
-    func testClosedPanelStillReadsChipTemperatureEveryFiveSeconds() async {
-        // 面板关着曾 60 秒才读一次温度，温度曲线里关着那段变成一分钟一级的台阶
+    func testChipTemperatureIsReadOnEverySample() async {
+        // 温度曾 5 秒才读一次（面板关着时更是 60 秒），曲线和读数隔几秒才跳一下
         let old = FanThermalDemand.current
         defer { FanThermalDemand.set(old) }
         FanThermalDemand.set(.init())
@@ -160,7 +160,7 @@ extension SamplingPipelineTests {
         var demand = SamplingDemand.none
         demand.chip = true
         _ = await sampler.sample(demand: demand)
-        clock.withLock { $0 += 6 }
+        clock.withLock { $0 += 1 }
         let next = await sampler.sample(demand: demand)
         XCTAssertTrue(next.didSampleChip)
     }

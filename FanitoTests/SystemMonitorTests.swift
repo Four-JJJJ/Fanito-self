@@ -543,11 +543,18 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertNil(point.peak)
     }
 
-    func testUnversionedThermalHistoryIsDiscarded() throws {
-        let old = SystemMonitor.ThermalSample(date: Date(), cpu: 97, fanRPM: [])
-        try JSONEncoder().encode([old]).write(to: historyURL)
+    func testHistorySavedByOneFourZeroSurvivesTheUpgrade() throws {
+        // 1.5.0 读到 1.4.0 存的样本数组就整份丢掉，升级的人丢了最近一小时曲线
+        let date = Date().addingTimeInterval(-60).timeIntervalSinceReferenceDate
+        let saved = #"[{"date":\#(date),"cpu":61.5,"gpu":48,"fanRPM":[2150,2300],"peak":61.5,"fanPercent":30}]"#
+        try Data(saved.utf8).write(to: historyURL)
         start(ScriptedSampler([sample(0)]))
-        XCTAssertTrue(monitor.thermalHistory.isEmpty)
+        let restored = try XCTUnwrap(monitor.thermalHistory.first)
+        XCTAssertEqual(restored.cpu, 61.5)
+        XCTAssertEqual(restored.gpu, 48)
+        XCTAssertEqual(restored.fanRPM, [2150, 2300])
+        XCTAssertEqual(restored.fanPercent, 30)
+        XCTAssertTrue(restored.failed.isEmpty)
     }
 
     func testFailedSaveLeavesSameRevisionDirtyForRetry() async throws {

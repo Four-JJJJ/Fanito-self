@@ -77,11 +77,19 @@ private enum TemperatureSeries: CaseIterable {
 private enum ThermalChart {
     struct Data {
         let start: Date
+        let window: TimeInterval
         let startLabel: String
         let middleLabel: String
+        /// 每格样本的平均时间（距 start 的秒数），点按真实时间摆，新数据进来整条线跟着左移
+        let times: [Double?]
         let lines: [(TemperatureSeries, [Double?])]
+        let binSeconds: TimeInterval
+        /// 第一格起点距 start 的秒数（≤ 0）
+        let binOrigin: TimeInterval
         let fans: [Double?]
         let fanPercents: [Double?]
+        let fanSeconds: TimeInterval
+        let fanOrigin: TimeInterval
         let peak: Double?
         let hasBattery: Bool
         let hasTemperature: Bool
@@ -108,27 +116,33 @@ private enum ThermalChart {
         let windowDuration = range.rawValue
         let start = end.addingTimeInterval(-windowDuration)
         let middle = start.addingTimeInterval(windowDuration / 2)
+        // 格子按绝对时间对齐：曲线每秒随最新样本平移，旧样本留在原来的格子里，不会隔几秒重新划分、整体跳一格
+        let startEpoch = start.timeIntervalSince1970
+        let binSeconds = windowDuration / Double(lineBinCount)
+        let firstBin = floor(startEpoch / binSeconds)
+        let binCount = Int(floor(end.timeIntervalSince1970 / binSeconds) - firstBin) + 1
+        let fanSeconds = windowDuration / Double(fanColumnCount)
+        let firstColumn = floor(startEpoch / fanSeconds)
+        let columnCount = Int(floor(end.timeIntervalSince1970 / fanSeconds) - firstColumn) + 1
 
-        var cpuSums = [Double](repeating: 0, count: lineBinCount)
-        var cpuCounts = [Int](repeating: 0, count: lineBinCount)
-        var gpuSums = [Double](repeating: 0, count: lineBinCount)
-        var gpuCounts = [Int](repeating: 0, count: lineBinCount)
-        var ssdSums = [Double](repeating: 0, count: lineBinCount)
-        var ssdCounts = [Int](repeating: 0, count: lineBinCount)
-        var batSums = [Double](repeating: 0, count: lineBinCount)
-        var batCounts = [Int](repeating: 0, count: lineBinCount)
+        var timeSums = [Double](repeating: 0, count: binCount)
+        var timeCounts = [Int](repeating: 0, count: binCount)
+        var cpuSums = [Double](repeating: 0, count: binCount)
+        var cpuCounts = [Int](repeating: 0, count: binCount)
+        var gpuSums = [Double](repeating: 0, count: binCount)
+        var gpuCounts = [Int](repeating: 0, count: binCount)
+        var ssdSums = [Double](repeating: 0, count: binCount)
+        var ssdCounts = [Int](repeating: 0, count: binCount)
+        var batSums = [Double](repeating: 0, count: binCount)
+        var batCounts = [Int](repeating: 0, count: binCount)
 
-        var fanRPMSums = [Double](repeating: 0, count: fanColumnCount)
-        var fanRPMCounts = [Int](repeating: 0, count: fanColumnCount)
-        var fanPctSums = [Double](repeating: 0, count: fanColumnCount)
-        var fanPctCounts = [Int](repeating: 0, count: fanColumnCount)
+        var fanRPMSums = [Double](repeating: 0, count: columnCount)
+        var fanRPMCounts = [Int](repeating: 0, count: columnCount)
+        var fanPctSums = [Double](repeating: 0, count: columnCount)
+        var fanPctCounts = [Int](repeating: 0, count: columnCount)
 
         var hasBattery = false
         var peak: Double?
-
-        let invWindow = 1.0 / windowDuration
-        let lineScale = Double(lineBinCount)
-        let fanScale = Double(fanColumnCount)
 
         for sample in history {
             if sample.battery != nil { hasBattery = true }
@@ -139,14 +153,16 @@ private enum ThermalChart {
                 peak = peak.map { max($0, p) } ?? p
             }
 
-            let fraction = offset * invWindow
-            let lineIdx = min(lineBinCount - 1, max(0, Int(fraction * lineScale)))
+            let epoch = sample.date.timeIntervalSince1970
+            let lineIdx = min(binCount - 1, max(0, Int(floor(epoch / binSeconds) - firstBin)))
+            timeSums[lineIdx] += offset
+            timeCounts[lineIdx] += 1
             if let v = sample.cpu, v.isFinite { cpuSums[lineIdx] += v; cpuCounts[lineIdx] += 1 }
             if let v = sample.gpu, v.isFinite { gpuSums[lineIdx] += v; gpuCounts[lineIdx] += 1 }
             if let v = sample.ssd, v.isFinite { ssdSums[lineIdx] += v; ssdCounts[lineIdx] += 1 }
             if let v = sample.battery, v.isFinite { batSums[lineIdx] += v; batCounts[lineIdx] += 1 }
 
-            let fanIdx = min(fanColumnCount - 1, max(0, Int(fraction * fanScale)))
+            let fanIdx = min(columnCount - 1, max(0, Int(floor(epoch / fanSeconds) - firstColumn)))
             if !sample.fanRPM.isEmpty {
                 var sum = 0.0
                 for rpm in sample.fanRPM { sum += rpm }
@@ -177,6 +193,7 @@ private enum ThermalChart {
             return out
         }
 
+        let times = finalizeBins(timeSums, timeCounts, trackRange: false)
         let cpuLine = finalizeBins(cpuSums, cpuCounts, trackRange: true)
         let gpuLine = finalizeBins(gpuSums, gpuCounts, trackRange: true)
         let ssdLine = finalizeBins(ssdSums, ssdCounts, trackRange: true)
@@ -191,11 +208,17 @@ private enum ThermalChart {
 
         return Data(
             start: start,
+            window: windowDuration,
             startLabel: timeAxisFormatter.string(from: start),
             middleLabel: timeAxisFormatter.string(from: middle),
+            times: times,
             lines: [(.cpu, cpuLine), (.gpu, gpuLine), (.ssd, ssdLine), (.battery, batLine)],
+            binSeconds: binSeconds,
+            binOrigin: firstBin * binSeconds - startEpoch,
             fans: fanLine,
             fanPercents: fanPctLine,
+            fanSeconds: fanSeconds,
+            fanOrigin: firstColumn * fanSeconds - startEpoch,
             peak: peak,
             hasBattery: hasBattery,
             hasTemperature: hasTemperature,
@@ -257,6 +280,9 @@ final class TemperatureSection: NSView {
     private let cursor = ThermalCursor(frame: .zero)
     private let pressureDot = ThrottleDot(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
     private let pressureLabel = NSTextField(labelWithString: "")
+    /// 指针横坐标；数据每秒左移，按它重新找指针下的那一格
+    private var hoverX: CGFloat?
+    private var fanHoverX: CGFloat?
     private var hoveredTempIndex: Int?
     private var fanHover: Int?
 
@@ -475,7 +501,7 @@ final class TemperatureSection: NSView {
             }
         }
         if chart.hasFans, dirtyRect.intersects(bars) {
-            drawFans(chart.fanPercents, in: context)
+            drawFans(chart, in: context)
         }
         if chart.hasTemperature || chart.hasFans {
             let y = bounds.maxY - 6
@@ -510,29 +536,57 @@ final class TemperatureSection: NSView {
         }
         // 淡色先画，CPU 留在最上层
         for (series, values) in chart.lines.reversed() {
-            let runs = Self.points(values, domain: chart.domain, in: plot)
+            let runs = Self.points(values, times: chart.times, window: chart.window, domain: chart.domain, in: plot)
             if !runs.isEmpty { series.stroke(Self.smoothPath(runs), in: context) }
         }
-        if let last = chart.lines[0].1.last, let value = last {
+        if let last = chart.lines[0].1.last, let value = last, let time = chart.times.last ?? nil {
             let y = Self.yPosition(value, domain: chart.domain, in: plot)
             context.setFillColor(TemperatureSeries.cpu.color.cgColor)
-            context.fillEllipse(in: CGRect(x: plot.maxX - 3, y: y - 3, width: 6, height: 6))
+            context.fillEllipse(in: CGRect(x: lineX(time, in: chart) - 3, y: y - 3, width: 6, height: 6))
         }
         context.restoreGState()
     }
 
-    private func drawFans(_ values: [Double?], in context: CGContext) {
+    private func drawFans(_ chart: ThermalChart.Data, in context: CGContext) {
+        let values = chart.fanPercents
         let highlighted = fanHover.flatMap { values[$0] == nil ? nil : $0 }
+        context.saveGState()
+        // 柱子跟曲线一起每秒左移，两头滑出、滑入的半根柱子裁在曲线宽度里
+        context.clip(to: CGRect(x: plot.minX, y: bars.minY, width: plot.width, height: bars.height))
         for (index, percent) in values.enumerated() {
             guard let percent else { continue }
             let fraction = min(1, max(0, percent / 100))
             let height = max(2, fraction * bars.height)
-            let rect = CGRect(x: CGFloat(index) * step, y: bars.maxY - height, width: step - 2, height: height)
+            let rect = CGRect(x: columnX(index, in: chart), y: bars.maxY - height, width: step - 2, height: height)
             let opacity = index == highlighted ? 1 : (0.2 + 0.72 * fraction) * (highlighted == nil ? 1 : 0.45)
             context.setFillColor(FanitoPalette.foreground.opacity(opacity).cgColor)
             context.addPath(CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
             context.fillPath()
         }
+        context.restoreGState()
+    }
+
+    private func lineX(_ time: TimeInterval, in chart: ThermalChart.Data) -> CGFloat {
+        plot.minX + CGFloat(time / chart.window) * plot.width
+    }
+
+    private func columnX(_ index: Int, in chart: ThermalChart.Data) -> CGFloat {
+        CGFloat((chart.fanOrigin + Double(index) * chart.fanSeconds) / chart.window) * (plot.width + 2)
+    }
+
+    /// 指针下那一格；没有读数的格子不出浮层
+    private func lineIndex(at x: CGFloat, in chart: ThermalChart.Data) -> Int? {
+        let time = Double(min(1, max(0, x / plot.width))) * chart.window
+        let index = Int(floor((time - chart.binOrigin) / chart.binSeconds))
+        guard chart.times.indices.contains(index), chart.times[index] != nil,
+              chart.lines.contains(where: { $0.1[index] != nil }) else { return nil }
+        return index
+    }
+
+    private func fanIndex(at x: CGFloat, in chart: ThermalChart.Data) -> Int? {
+        let time = Double(x / (plot.width + 2)) * chart.window
+        let index = Int(floor((time - chart.fanOrigin) / chart.fanSeconds))
+        return chart.fanPercents.indices.contains(index) ? index : nil
     }
 
     // MARK: 悬停
@@ -543,22 +597,19 @@ final class TemperatureSection: NSView {
     override func mouseMoved(with event: NSEvent) {
         guard let chart else { return }
         let location = convert(event.locationInWindow, from: nil)
-        var temp: Int?
-        var fan: Int?
-        if chart.hasTemperature, (plot.minY - 3...plot.maxY + 3).contains(location.y) {
-            temp = Int((min(1, max(0, location.x / plot.width)) * CGFloat(Self.lineBinCount - 1)).rounded())
-        } else if chart.hasFans, bars.contains(location) {
-            fan = min(Self.fanColumnCount - 1, Int(location.x / step))
-        }
+        let onLines = chart.hasTemperature && (plot.minY - 3...plot.maxY + 3).contains(location.y)
+        hoverX = onLines ? location.x : nil
+        fanHoverX = !onLines && chart.hasFans && bars.contains(location) ? location.x : nil
+        let temp = hoverX.flatMap { lineIndex(at: $0, in: chart) }
+        let fan = fanHoverX.flatMap { fanIndex(at: $0, in: chart) }
         guard temp != hoveredTempIndex || fan != fanHover else { return }
-        if fan != fanHover { setNeedsDisplay(bars) }
-        hoveredTempIndex = temp
-        fanHover = fan
         updateHover()
     }
 
     private func clearHover() {
         if fanHover != nil { setNeedsDisplay(bars) }
+        hoverX = nil
+        fanHoverX = nil
         hoveredTempIndex = nil
         fanHover = nil
         cursor.isHidden = true
@@ -567,19 +618,22 @@ final class TemperatureSection: NSView {
 
     private func updateHover() {
         guard let chart else { return }
-        if let index = hoveredTempIndex, chart.lines.contains(where: { $0.1[index] != nil }) {
-            let x = CGFloat(index) / CGFloat(Self.lineBinCount - 1) * plot.width
+        let fan = fanHoverX.flatMap { fanIndex(at: $0, in: chart) }
+        if fan != fanHover { setNeedsDisplay(bars) }
+        fanHover = fan
+        hoveredTempIndex = hoverX.flatMap { lineIndex(at: $0, in: chart) }
+        if let index = hoveredTempIndex, let time = chart.times[index] {
+            let x = lineX(time, in: chart)
             cursor.frame = CGRect(x: x - 3, y: plot.minY - 3, width: 6, height: plot.height + 6)
             cursor.dots = chart.lines.compactMap { series, values in
                 guard let value = values[index] else { return nil }
                 return (Self.yPosition(value, domain: chart.domain, in: plot) - cursor.frame.minY, series.color)
             }
             cursor.isHidden = false
-            let time = chart.start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(Self.lineBinCount))
             let rows = chart.lines.filter { $0.0 != .battery || chart.hasBattery }.map { series, values in
                 ChartTooltip.Row(name: series.title, value: values[index].map { PanelFormat.degrees($0, unit: unit, showUnit: true) } ?? "—")
             }
-            let tooltip = ChartTooltip(title: ChartTooltip.time(time), rows: rows)
+            let tooltip = ChartTooltip(title: ChartTooltip.time(chart.start.addingTimeInterval(time)), rows: rows)
             tip.show(tooltip, in: self, at: CGPoint(x: x, y: plot.maxY), width: plot.width)
             let origin = x < plot.midX ? x + 8 : x - tip.frame.width - 8
             tip.setFrameOrigin(CGPoint(x: origin, y: plot.minY + 1))
@@ -587,11 +641,11 @@ final class TemperatureSection: NSView {
         }
         cursor.isHidden = true
         if let index = fanHover, let percent = chart.fanPercents[index] {
-            let time = chart.start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(Self.fanColumnCount))
+            let time = chart.start.addingTimeInterval(chart.fanOrigin + (Double(index) + 0.5) * chart.fanSeconds)
             let tooltip = ChartTooltip(title: ChartTooltip.time(time), rows: [
                 .init(name: FanitoLocalization.string("Fans"), value: Self.fanTooltipValue(rpm: chart.fans[index], percent: percent))
             ])
-            let point = CGPoint(x: CGFloat(index) * step + (step - 2) / 2, y: bars.minY)
+            let point = CGPoint(x: columnX(index, in: chart) + (step - 2) / 2, y: bars.minY)
             tip.show(tooltip, in: self, at: point, width: plot.width)
         } else {
             // 空档不出浮层，保留指针位置，下一次采样填入后可直接显示。
@@ -607,18 +661,19 @@ final class TemperatureSection: NSView {
     }
 
     /// 把一条序列拆成连续的点段；缺得太久（睡眠、重启）就断开
-    private static func points(_ values: [Double?], domain: ClosedRange<Double>, in plot: CGRect) -> [[CGPoint]] {
+    private static func points(
+        _ values: [Double?], times: [Double?], window: TimeInterval, domain: ClosedRange<Double>, in plot: CGRect
+    ) -> [[CGPoint]] {
         var runs: [[CGPoint]] = []
         var current: [CGPoint] = []
         var lastIndex: Int?
-        let divisor = CGFloat(max(1, values.count - 1))
         for (index, value) in values.enumerated() {
-            guard let value else { continue }
+            guard let value, let time = times[index] else { continue }
             if let lastIndex, index - lastIndex > 3, !current.isEmpty {
                 runs.append(current)
                 current = []
             }
-            let x = plot.minX + CGFloat(index) / divisor * plot.width
+            let x = plot.minX + CGFloat(time / window) * plot.width
             current.append(CGPoint(x: x, y: Self.yPosition(value, domain: domain, in: plot)))
             lastIndex = index
         }

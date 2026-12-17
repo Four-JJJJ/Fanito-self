@@ -116,6 +116,14 @@ final class SystemMonitor: ObservableObject {
         let samples: [ThermalSample]
     }
 
+    /// 1.4.0 及更早存盘的样本
+    private nonisolated struct LegacyThermalSample: Decodable {
+        let date: Date
+        let cpu, gpu, ssd, battery: Double?
+        let fanRPM: [Double]
+        let peak, fanPercent: Double?
+    }
+
     nonisolated static let thermalBucketSeconds: TimeInterval = 5
     nonisolated static let thermalRetention: TimeInterval = 60 * 60
 
@@ -488,17 +496,23 @@ final class SystemMonitor: ObservableObject {
         do {
             let now = Date()
             let cutoff = now.addingTimeInterval(-thermalRetention)
+            let samples: [ThermalSample]
+            if data.first == UInt8(ascii: "[") {
+                // 1.4.0 及更早直接存样本数组、没有 failed；1.5.0 曾把它整份丢掉，升级的人丢了最近一小时曲线
+                samples = try JSONDecoder().decode([LegacyThermalSample].self, from: data).map {
+                    ThermalSample(date: $0.date, cpu: $0.cpu, gpu: $0.gpu, ssd: $0.ssd, battery: $0.battery,
+                                  fanRPM: $0.fanRPM, peak: $0.peak, fanPercent: $0.fanPercent)
+                }
+            } else {
+                let archive = try JSONDecoder().decode(ThermalArchive.self, from: data)
+                guard archive.version == 1 else {
+                    log.notice("Discarding incompatible thermal history version \(archive.version)")
+                    return []
+                }
+                samples = archive.samples
+            }
             // 电池耗尽 RTC 复位或改过时间会留下未来样本，丢掉并按时间排好
-            guard data.first != UInt8(ascii: "[") else {
-                log.notice("Discarding unversioned thermal history")
-                return []
-            }
-            let archive = try JSONDecoder().decode(ThermalArchive.self, from: data)
-            guard archive.version == 1 else {
-                log.notice("Discarding incompatible thermal history version \(archive.version)")
-                return []
-            }
-            return archive.samples
+            return samples
                 .filter { $0.date >= cutoff && $0.date <= now.addingTimeInterval(60) }
                 .sorted { $0.date < $1.date }
         } catch {
