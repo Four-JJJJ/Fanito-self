@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/promo/fanito-demo-zh.gif" width="400" alt="Fanito 菜单栏面板，展示风扇转速、温度曲线和系统负载的变化">
+  <img src="docs/assets/promo/fanito-demo-zh.webp" width="400" alt="Fanito 菜单栏面板，展示风扇转速、温度曲线和系统负载的变化">
   <br><sub>菜单栏面板演示，使用示例数据</sub>
 </p>
 

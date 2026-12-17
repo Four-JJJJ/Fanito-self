@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/promo/fanito-demo.gif" width="400" alt="Fanito panel showing fan speeds, temperature history and system load over time">
+  <img src="docs/assets/promo/fanito-demo.webp" width="400" alt="Fanito panel showing fan speeds, temperature history and system load over time">
   <br><sub>Menu bar panel with sample readings</sub>
 </p>
 
