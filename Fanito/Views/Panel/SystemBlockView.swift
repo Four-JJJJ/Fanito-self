@@ -101,7 +101,10 @@ final class SystemBlockView: NSView {
             CATransaction.setAnimationTimingFunction(.init(name: .easeOut))
             let snapshot = monitor.snapshot
             if let cores = chart as? CoreBarsGraphic {
-                cores.update(loads: snapshot.cpu.perCore, coreKinds: snapshot.host.coreKinds, cursor: cursor, tip: tip)
+                let clusters = snapshot.cpuFrequency?.clusters ?? [:]
+                cores.update(loads: snapshot.cpu.perCore, coreKinds: snapshot.host.coreKinds,
+                             frequencies: snapshot.host.coreClusters.compactMapValues { clusters[$0] },
+                             tint: snapshot.thermalPressure?.tint, cursor: cursor, tip: tip)
             } else if let memory = chart as? MemoryCellsGraphic {
                 memory.update(memory: snapshot.memory, cursor: cursor, tip: tip)
             } else if let power = chart as? PowerFlowGraphic {
@@ -207,8 +210,17 @@ final class SystemBlockView: NSView {
         switch id {
         case .cpu:
             name = "CPU"
-            reading = .metric(PanelFormat.percent(snapshot.cpu.total))
-            help = "Total CPU time currently used across all cores."
+            let load = PanelFormat.percent(snapshot.cpu.total)
+            // 频率取最快那类核心（超级核或性能核）的平均
+            if let kind = Set(snapshot.host.coreKinds.values).min(),
+               let frequency = snapshot.cpuFrequency?.average(of: snapshot.host.clusters(of: kind)) {
+                reading = .frequency(load: load, frequency: PanelFormat.frequency(frequency.megahertz),
+                                     tint: snapshot.thermalPressure?.tint)
+                help = "Total CPU time currently used across all cores, and the current average frequency of the fastest cores."
+            } else {
+                reading = .metric(load)
+                help = "Total CPU time currently used across all cores."
+            }
         case .memory:
             name = "Memory"
             let memory = snapshot.memory
@@ -260,12 +272,15 @@ final class SystemBlockView: NSView {
 
 private enum SystemReading: View, Equatable {
     case metric(String, warning: Bool = false)
+    /// 占用率 · 频率；降频时频率换成提醒色
+    case frequency(load: String, frequency: String, tint: NSColor?)
     case network(download: String, upload: String)
     case power(String, plugged: Bool)
 
     var description: String {
         switch self {
         case let .metric(text, _), let .power(text, _): text
+        case let .frequency(load, frequency, _): "\(load) · \(frequency)"
         case let .network(download, upload): "↓ \(download)  ↑ \(upload)"
         }
     }
@@ -275,6 +290,11 @@ private enum SystemReading: View, Equatable {
             switch self {
             case let .metric(text, warning):
                 metric(text, warning: warning)
+            case let .frequency(load, frequency, tint):
+                HStack(spacing: 0) {
+                    metric(load + " · ")
+                    metric(frequency, tint: tint)
+                }
             case let .network(download, upload):
                 HStack(spacing: 6) {
                     rate("arrow.down", download)
@@ -304,10 +324,11 @@ private enum SystemReading: View, Equatable {
         }
     }
 
-    private func metric(_ text: String, warning: Bool = false) -> some View {
+    private func metric(_ text: String, warning: Bool = false, tint: NSColor? = nil) -> some View {
         let numeric = text.contains(where: \.isNumber)
-        let primary = warning ? FanitoPalette.red : FanitoPalette.foreground
-        let secondary = warning ? FanitoPalette.red.opacity(0.7) : FanitoPalette.foregroundSecondary
+        let accent = tint ?? (warning ? FanitoPalette.red : nil)
+        let primary = accent ?? FanitoPalette.foreground
+        let secondary = accent?.opacity(0.7) ?? FanitoPalette.foregroundSecondary
         var styled = AttributedString()
         var run = ""
         var number = false
@@ -339,7 +360,9 @@ private final class CoreBarsGraphic: NSView {
         bars.indices.min { abs(bars[$0].frame.midX - point.x) < abs(bars[$1].frame.midX - point.x) }
     }
 
-    func update(loads: [Double], coreKinds: [Int: CPUCoreKind], cursor: CGPoint?, tip: ChartTooltipView) {
+    /// frequencies 按逻辑核编号给出所在簇的频率，没有的核提示里不显示频率
+    func update(loads: [Double], coreKinds: [Int: CPUCoreKind], frequencies: [Int: CPUFrequency.Cluster],
+                tint: NSColor?, cursor: CGPoint?, tip: ChartTooltipView) {
         if bars.count != loads.count {
             wantsLayer = true
             bars.forEach { $0.removeFromSuperlayer() }
@@ -392,7 +415,12 @@ private final class CoreBarsGraphic: NSView {
             }
             name = FanitoLocalization.format(format, i - start + 1)
         }
-        let tooltip = ChartTooltip(rows: [.init(name: name, value: PanelFormat.percent(loads[order[i]]))])
+        var rows: [ChartTooltip.Row] = [.init(name: name, value: PanelFormat.percent(loads[order[i]]))]
+        if let cluster = frequencies[order[i]] {
+            rows.append(.init(name: FanitoLocalization.string("Frequency"), value: PanelFormat.frequency(cluster.megahertz), tint: tint))
+            rows.append(.init(name: FanitoLocalization.string("Max"), value: PanelFormat.frequency(cluster.maxMegahertz)))
+        }
+        let tooltip = ChartTooltip(rows: rows)
         tip.show(tooltip, in: self, at: CGPoint(x: x(i) + width / 2, y: 0), width: bounds.width)
     }
 }

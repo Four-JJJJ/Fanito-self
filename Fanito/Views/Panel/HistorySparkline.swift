@@ -179,6 +179,8 @@ struct ChartTooltip: Equatable {
         let name: String
         let value: String
         var isEmphasized = false
+        /// 数值的颜色，nil 用主色
+        var tint: NSColor?
     }
 
     var title: String?
@@ -252,7 +254,7 @@ final class ChartTooltipView: NSView {
         for row in model.rows {
             label(row.name, highlighted: row.isEmphasized)
             let x = bounds.width - 8 - row.value.size(withAttributes: [.font: bold]).width
-            row.value.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: bold, .foregroundColor: FanitoPalette.foreground])
+            row.value.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: bold, .foregroundColor: row.tint ?? FanitoPalette.foreground])
             y += 15
         }
     }

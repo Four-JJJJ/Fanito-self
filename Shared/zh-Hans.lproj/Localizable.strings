@@ -167,10 +167,19 @@
 "Battery health" = "电池健康度";
 "Cycle count" = "循环次数";
 "Normal" = "正常";
-"Moderate" = "一般";
+"Moderate" = "中度";
+"Heavy" = "重度";
+"Severe" = "严重";
+"Critical" = "临界";
 "High" = "高";
 "High temperature" = "温度过高";
 "No throttling" = "未降频";
+"Throttled" = "降频";
+"Throttled · %@" = "降频 · %@";
+"Thermal pressure is normal, so macOS is not throttling because of heat." = "系统热压力正常，macOS 没有因为发热而降频。";
+"Thermal pressure: %@. macOS lowers processor performance under thermal pressure to cool down." = "系统热压力：%@。热压力升高时，macOS 会限制处理器性能来降温。";
+"Frequency" = "频率";
+"Max" = "最高";
 "No fan data" = "无风扇数据";
 "Temperature" = "温度";
 "Draw" = "功耗";
@@ -221,6 +230,7 @@
 
 "Time since this Mac last started." = "这台 Mac 自上次启动以来的运行时间。";
 "Total CPU time currently used across all cores." = "所有核心当前使用的 CPU 时间总占比。";
+"Total CPU time currently used across all cores, and the current average frequency of the fastest cores." = "所有核心当前使用的 CPU 时间总占比，以及最快那类核心当前的平均频率。";
 "Used and total physical memory." = "已用和总共的物理内存。";
 "Current overall GPU utilization reported by macOS." = "macOS 报告的当前 GPU 总利用率。";
 "Current network download and upload rates." = "当前网络下载和上传速率。";
@@ -283,9 +293,9 @@
 "Average fan speed" = "平均转速";
 "Slower fan speed" = "较慢风扇的转速";
 "Drag to reorder" = "拖动调整顺序";
-"10 min" = "10 分";
-"30 min" = "30 分";
-"1 h" = "1 时";
+"10m" = "10 分";
+"30m" = "30 分";
+"1h" = "1 时";
 "Now" = "现在";
 "Stopped" = "停转";
 "Target %@" = "目标 %@";

@@ -39,7 +39,7 @@ Monitoring works without the fan control service. Temperature, power and fan spe
 | Where | What you can see |
 | --- | --- |
 | Menu bar | Fan speed, system power draw or the higher of the available CPU and GPU temperatures. On Macs with multiple fans, show the fastest, slowest or average speed. |
-| Panel | Compare CPU, GPU, SSD and battery temperatures. Hover over the power diagram to see battery health (maximum capacity) and cycle count when available. Drag the CPU, memory, GPU, network, storage and power blocks into place. Hide unused blocks in **Display**. |
+| Panel | Compare CPU, GPU, SSD and battery temperatures. The dot next to the temperature title shows whether macOS is throttling because of heat: orange for moderate, red for heavy or worse, with a ripple while throttling. The CPU block shows usage and the current frequency of the fastest cores (Apple silicon only). Hover over a core to see its cluster’s frequency and maximum. Hover over the power diagram to see battery health (maximum capacity) and cycle count when available. Drag the CPU, memory, GPU, network, storage and power blocks into place. Hide unused blocks in **Display**. |
 | Notifications | In **Alerts**, set limits for CPU usage, CPU temperature, memory usage and startup disk usage. A reading must stay at or above its limit for 30 seconds. Sound and five-minute reminders are optional. |
 
 In **General**, choose light or dark mode, switch between English and Simplified Chinese, launch at login or set the refresh interval from 0.3 to 5 seconds. Fanito slows routine sampling when live views are closed.

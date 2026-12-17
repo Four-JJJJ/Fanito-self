@@ -385,6 +385,37 @@ nonisolated enum CPUCoreKind: Int, Sendable, Comparable {
     }
 }
 
+/// 系统热压力，同 powermetrics 的 pressure level。从中度起 macOS 会限制 CPU、GPU 频率
+nonisolated enum ThermalPressure: Int, Sendable, Comparable {
+    case nominal, moderate, heavy, trapping, sleeping
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// 各 CPU 簇最近一个采样间隔里不空闲时的平均频率（IOReport），只在面板或设置页显示实时数据时采
+nonisolated struct CPUFrequency: Sendable, Equatable {
+    struct Cluster: Sendable, Equatable {
+        let megahertz: Double
+        let maxMegahertz: Double
+        /// 这段时间里不空闲的驻留量，几个簇合起来算平均时当权重；整段空闲时为 0，频率沿用上一次
+        let activeResidency: Double
+    }
+
+    /// 键是 IOReport 的簇名，如 ECPU、PCPU、PCPU1，和 HostDetails.coreClusters 对应
+    var clusters: [String: Cluster] = [:]
+
+    /// 几个簇合起来的平均频率：按不空闲的驻留加权，全都空闲时取各簇上一次的平均
+    func average(of names: Set<String>) -> (megahertz: Double, maxMegahertz: Double)? {
+        let picked = names.compactMap { clusters[$0] }
+        guard !picked.isEmpty else { return nil }
+        let weight = picked.reduce(0) { $0 + $1.activeResidency }
+        let megahertz = weight > 0
+            ? picked.reduce(0) { $0 + $1.megahertz * $1.activeResidency } / weight
+            : picked.reduce(0) { $0 + $1.megahertz } / Double(picked.count)
+        return (megahertz, picked.map(\.maxMegahertz).max() ?? megahertz)
+    }
+}
+
 struct HostDetails: Sendable {
     var name = ProcessInfo.processInfo.hostName
     var model = "Mac"
@@ -396,6 +427,8 @@ struct HostDetails: Sendable {
     var processorCount = ProcessInfo.processInfo.processorCount
     /// 逻辑核编号对应的核心类型；Intel 或读不到时为空
     var coreKinds: [Int: CPUCoreKind] = [:]
+    /// 逻辑核编号对应的 IOReport 簇名（如 PCPU1），用来查这颗核的频率；Intel 或读不到时为空
+    var coreClusters: [Int: String] = [:]
 
     nonisolated init(
         name: String = ProcessInfo.processInfo.hostName,
@@ -406,7 +439,8 @@ struct HostDetails: Sendable {
         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
         loadAverages: [Double] = [0, 0, 0],
         processorCount: Int = ProcessInfo.processInfo.processorCount,
-        coreKinds: [Int: CPUCoreKind] = [:]
+        coreKinds: [Int: CPUCoreKind] = [:],
+        coreClusters: [Int: String] = [:]
     ) {
         self.name = name
         self.model = model
@@ -417,6 +451,12 @@ struct HostDetails: Sendable {
         self.loadAverages = loadAverages
         self.processorCount = processorCount
         self.coreKinds = coreKinds
+        self.coreClusters = coreClusters
+    }
+
+    /// 某类核心所在的 IOReport 簇名
+    func clusters(of kind: CPUCoreKind) -> Set<String> {
+        Set(coreKinds.compactMap { $0.value == kind ? coreClusters[$0.key] : nil })
     }
 }
 
@@ -437,4 +477,8 @@ struct SystemSnapshot: Sendable {
     var power = PowerUsage()
     var gpuDevices: [GPUDeviceInfo] = []
     var gpu = GPUUsage()
+    /// 读不到（如测试环境）为 nil
+    var thermalPressure: ThermalPressure?
+    /// 面板和设置都关着、Intel 或这台芯片的频率表对不上时为 nil
+    var cpuFrequency: CPUFrequency?
 }

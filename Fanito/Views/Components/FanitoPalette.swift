@@ -68,6 +68,8 @@ enum FanitoPalette {
     static let purple = rgb(0xBF5AF0)
     static let red = rgb(0xFF453A)
     static let yellow = adaptive(light: rgb(0xB8860B), dark: rgb(0xFFD60A))
+    /// 中度降频的提醒色：系统橙在亮色背景上做小字太浅，亮色压深一档
+    static let warning = adaptive(light: rgb(0xC8650A), dark: rgb(0xFF9F0A))
 
     private static func adaptive(light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: nil) { appearance in

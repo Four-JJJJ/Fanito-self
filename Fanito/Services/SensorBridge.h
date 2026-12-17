@@ -18,5 +18,7 @@ FOUNDATION_EXPORT BOOL FanitoNVMeValidCelsius(uint16_t kelvin, double *outCelsiu
 FOUNDATION_EXPORT BOOL FanitoNVMeSelectSource(NSUInteger internalCount, NSUInteger externalCount, BOOL (^NS_NOESCAPE read)(BOOL isInternal, NSUInteger index), BOOL *_Nullable outIsInternal, NSUInteger *_Nullable outIndex);
 /// 读取 NVMe SMART 温度（10–120 °C）与 CRITICAL_WARNING；有内置盘只读内置盘，没有内置盘才读外置盘。成功返回 YES，失败返回 NO；outIsInternal 返回读到的是不是内置盘
 FOUNDATION_EXPORT BOOL FanitoNVMeSMARTRead(double *outTemperatureCelsius, uint8_t *outCriticalWarning, BOOL *_Nullable outIsInternal);
+/// 系统热压力等级（0 正常、1 中度、2 重度、3 Trapping、4 Sleeping，同 powermetrics），读不到返回 -1
+FOUNDATION_EXPORT int FanitoThermalPressureLevel(void);
 
 NS_ASSUME_NONNULL_END

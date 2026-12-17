@@ -145,6 +145,8 @@ actor SystemSampler {
 
     // 面板隐藏时放慢外设采样，菜单栏不需要这么频繁地更新。
     private var isPanelVisible = false
+    private var frequencyReader: CPUFrequencyReader?
+    private var frequencyUnavailable = false
 
     init(probes: Probes? = nil) {
         self.probes = probes
@@ -164,6 +166,12 @@ actor SystemSampler {
 
     func setPanelVisible(_ isVisible: Bool) {
         isPanelVisible = isVisible
+        if isVisible {
+            // 上次订阅失败的话，每次打开面板再试一次；Intel 没有簇名会立刻放弃
+            frequencyUnavailable = false
+        } else {
+            frequencyReader?.reset()
+        }
     }
 
     /// 诊断导出按需查询已挂载卷数，不在主采样循环里枚举所有卷
@@ -284,8 +292,20 @@ actor SystemSampler {
             volumes: cachedVolumes,
             power: cachedPower,
             gpuDevices: [],
-            gpu: controlOnly ? GPUUsage() : sampleGPU(allowRefreshIfEmpty: !refreshPeripherals)
+            gpu: controlOnly ? GPUUsage() : sampleGPU(allowRefreshIfEmpty: !refreshPeripherals),
+            thermalPressure: controlOnly ? nil : ThermalPressure(rawValue: Int(FanitoThermalPressureLevel())),
+            cpuFrequency: controlOnly || !isPanelVisible ? nil : sampleCPUFrequency()
         )
+    }
+
+    /// 只在面板或设置页显示实时数据时读；订阅失败后这次打开期间不再尝试
+    private func sampleCPUFrequency() -> CPUFrequency? {
+        if frequencyReader == nil, !frequencyUnavailable {
+            let names = Set(hostIdentity.map { Array($0.details.coreClusters.values) } ?? [])
+            frequencyReader = CPUFrequencyReader(names: names)
+            frequencyUnavailable = frequencyReader == nil
+        }
+        return frequencyReader?.read()
     }
 
     private func shouldRefresh(_ previous: TimeInterval?, at uptime: TimeInterval, interval: TimeInterval) -> Bool {
@@ -1055,6 +1075,7 @@ actor SystemSampler {
 
     private static func loadHostIdentity() -> HostIdentity {
         let chip = sysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
+        let cores = loadCores(chip: chip)
         let details = HostDetails(
             name: "",
             model: sysctlString("hw.model") ?? "Mac",
@@ -1064,7 +1085,8 @@ actor SystemSampler {
             uptime: ProcessInfo.processInfo.systemUptime,
             loadAverages: [0, 0, 0],
             processorCount: ProcessInfo.processInfo.processorCount,
-            coreKinds: loadCoreKinds(chip: chip)
+            coreKinds: cores.kinds,
+            coreClusters: cores.clusters
         )
         return HostIdentity(
             details: details,
@@ -1074,18 +1096,19 @@ actor SystemSampler {
         )
     }
 
-    /// 每个逻辑核的类型：设备树 cpus 下每个核心有 cluster-type（E、P 或 M）和 logical-cpu-id；
-    /// Intel 没有这两项，返回空字典，界面就不分组
-    private static func loadCoreKinds(chip: String) -> [Int: CPUCoreKind] {
+    /// 每个逻辑核的类型和所属簇：设备树 cpus 下每个核心有 cluster-type（E、P 或 M）、cluster-id 和 logical-cpu-id；
+    /// Intel 没有这几项，返回空字典，界面就不分组、不显示频率
+    private static func loadCores(chip: String) -> (kinds: [Int: CPUCoreKind], clusters: [Int: String]) {
         let generation = AppleChipSensors.generation(brand: chip)
         let cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
-        guard cpus != 0 else { return [:] }
+        guard cpus != 0 else { return ([:], [:]) }
         defer { IOObjectRelease(cpus) }
         var iterator: io_iterator_t = 0
-        guard IORegistryEntryGetChildIterator(cpus, kIODeviceTreePlane, &iterator) == KERN_SUCCESS else { return [:] }
+        guard IORegistryEntryGetChildIterator(cpus, kIODeviceTreePlane, &iterator) == KERN_SUCCESS else { return ([:], [:]) }
         defer { IOObjectRelease(iterator) }
 
         var cores: [Int: CPUCoreKind] = [:]
+        var clusterCores: [(logicalID: Int, type: UInt8, clusterID: Int)] = []
         var entry = IOIteratorNext(iterator)
         while entry != 0 {
             defer {
@@ -1099,8 +1122,11 @@ actor SystemSampler {
                   let id = registryInteger(entry, "logical-cpu-id")
             else { continue }
             cores[id] = kind
+            if let cluster = registryInteger(entry, "cluster-id") {
+                clusterCores.append((id, first, cluster))
+            }
         }
-        return cores
+        return (cores, CPUFrequencyReader.clusterNames(cores: clusterCores))
     }
 
     /// 设备树里的整数有的是数字、有的是小端字节

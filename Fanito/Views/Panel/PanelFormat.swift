@@ -173,6 +173,11 @@ nonisolated enum PanelFormat {
         "\(Int(value.rounded()))"
     }
 
+    /// 1 GHz 起写成 2.81 GHz，以下写成 860 MHz
+    static func frequency(_ megahertz: Double) -> String {
+        megahertz >= 999.5 ? String(format: "%.2f GHz", megahertz / 1000) : "\(Int(megahertz.rounded())) MHz"
+    }
+
     static func degrees(_ celsius: Double, unit: TemperatureUnit, showUnit: Bool = false) -> String {
         "\(unit.rounded(celsius))\(showUnit ? unit.symbol : "°")"
     }

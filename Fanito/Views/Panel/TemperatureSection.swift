@@ -8,9 +8,9 @@ private enum TemperatureRange: TimeInterval, CaseIterable {
 
     var title: String {
         switch self {
-        case .tenMinutes: FanitoLocalization.string("10 min")
-        case .thirtyMinutes: FanitoLocalization.string("30 min")
-        case .oneHour: FanitoLocalization.string("1 h")
+        case .tenMinutes: FanitoLocalization.string("10m")
+        case .thirtyMinutes: FanitoLocalization.string("30m")
+        case .oneHour: FanitoLocalization.string("1h")
         }
     }
 }
@@ -255,6 +255,8 @@ final class TemperatureSection: NSView {
     }
     private let tip = ChartTooltipView(frame: .zero)
     private let cursor = ThermalCursor(frame: .zero)
+    private let pressureDot = ThrottleDot(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+    private let pressureLabel = NSTextField(labelWithString: "")
     private var hoveredTempIndex: Int?
     private var fanHover: Int?
 
@@ -277,6 +279,8 @@ final class TemperatureSection: NSView {
         addSubview(peakValue)
         addSubview(waitingLabel)
         addSubview(fansLabel)
+        addSubview(pressureDot)
+        addSubview(pressureLabel)
         addSubview(picker)
         for pair in legend {
             pair.name.font = peakLabel.font
@@ -307,11 +311,15 @@ final class TemperatureSection: NSView {
     func refresh(active: Bool) {
         guard active else {
             clearHover()
+            pressureDot.stop()
             return
         }
         let localized = FanitoLocalization.currentLanguage
         let selectedUnit = TemperatureUnit.current
-        guard revision != monitor.thermalRevision || language != localized || unit != selectedUnit else { return }
+        guard revision != monitor.thermalRevision || language != localized || unit != selectedUnit else {
+            layoutPressure()
+            return
+        }
         unit = selectedUnit
         if revision == nil || language != localized { updateTitles() }
         if revision != monitor.thermalRevision {
@@ -339,9 +347,48 @@ final class TemperatureSection: NSView {
             peakValue.setNumericText(PanelFormat.degrees(peak, unit: unit, showUnit: true))
             place(peakValue, x: peakLabel.frame.maxX - 2 + 4, centerY: 12.5)
         }
+        layoutPressure()
         updateLegend(latest: monitor.thermalHistory.last, hasBattery: chart.hasBattery)
         updateHover()
         needsDisplay = true
+    }
+
+    /// 降频状态跟在「最高」后面；文字放不下就换短的，再放不下只留圆点
+    private func layoutPressure() {
+        let pressure = monitor.snapshot.thermalPressure
+        let x = (peakValue.isHidden ? title : peakValue).frame.maxX - 2 + 12
+        let limit = picker.frame.minX - 8
+        guard let pressure, x + 6 <= limit else {
+            pressureDot.isHidden = true
+            pressureLabel.isHidden = true
+            pressureDot.stop()
+            return
+        }
+        let tint = pressure.tint
+        let color = tint ?? FanitoPalette.foregroundTertiary
+        let font = NSFont.fanito(ofSize: 12, weight: tint == nil ? .regular : .semibold)
+        let texts = pressure == .nominal
+            ? [FanitoLocalization.string("No throttling"), FanitoLocalization.string("Normal")]
+            : [FanitoLocalization.format("Throttled · %@", pressure.title), FanitoLocalization.string("Throttled")]
+        let textX = x + 6 + 5
+        let text = texts.first { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) <= limit - textX }
+        pressureLabel.isHidden = text == nil
+        if let text, text != pressureLabel.stringValue || font != pressureLabel.font || color != pressureLabel.textColor {
+            pressureLabel.font = font
+            pressureLabel.textColor = color
+            pressureLabel.stringValue = text
+            pressureLabel.sizeToFit()
+        }
+        place(pressureLabel, x: textX, centerY: 12.5)
+        pressureDot.isHidden = false
+        pressureDot.setFrameOrigin(NSPoint(x: x + 3 - pressureDot.frame.width / 2, y: 12.5 - pressureDot.frame.height / 2))
+        pressureDot.update(color: tint ?? FanitoPalette.foregroundQuaternary, level: pressure,
+                           animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let help = pressure == .nominal
+            ? FanitoLocalization.string("Thermal pressure is normal, so macOS is not throttling because of heat.")
+            : FanitoLocalization.format("Thermal pressure: %@. macOS lowers processor performance under thermal pressure to cool down.", pressure.title)
+        pressureLabel.toolTip = help
+        pressureDot.toolTip = help
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -621,5 +668,101 @@ private final class ThermalCursor: NSView {
         }
         FanitoPalette.foregroundTertiary.opacity(0.7).setFill()
         CGRect(x: 2.5, y: 3, width: 1, height: bounds.height - 6).fill()
+    }
+}
+
+extension ThermalPressure {
+    /// 降频提醒色：中度橙、重度及以上红；正常为 nil
+    var tint: NSColor? {
+        switch self {
+        case .nominal: nil
+        case .moderate: FanitoPalette.warning
+        case .heavy, .trapping, .sleeping: FanitoPalette.red
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .nominal: FanitoLocalization.string("Normal")
+        case .moderate: FanitoLocalization.string("Moderate")
+        case .heavy: FanitoLocalization.string("Heavy")
+        case .trapping: FanitoLocalization.string("Severe")
+        case .sleeping: FanitoLocalization.string("Critical")
+        }
+    }
+}
+
+/// 降频状态圆点：降频时同色圆向外扩散，程度越重越急；「减弱动态效果」下改成一圈静止光圈
+private final class ThrottleDot: NSView {
+    private let dot = CALayer()
+    private let halo = CALayer()
+    private let rings = [CALayer(), CALayer()]
+    private var color: NSColor?
+    private var level: ThermalPressure?
+    private var isRippling: Bool { rings[0].animation(forKey: "ripple") != nil }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        for (layer, size) in [(halo, 12.0), (rings[0], 6), (rings[1], 6), (dot, 6)] {
+            layer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            layer.position = center
+            layer.cornerRadius = size / 2
+            layer.opacity = layer === dot ? 1 : 0
+            self.layer?.addSublayer(layer)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(color: NSColor, level: ThermalPressure, animated: Bool) {
+        let ripple = level != .nominal && animated
+        guard color != self.color || level != self.level || ripple != isRippling else { return }
+        self.color = color
+        self.level = level
+        applyColors()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        halo.opacity = level != .nominal && !animated ? 1 : 0
+        CATransaction.commit()
+        stop()
+        guard ripple else { return }
+        let duration: CFTimeInterval = level == .moderate ? 2.4 : 1.6
+        let now = CACurrentMediaTime()
+        // 重度及以上两圈交错
+        for (index, ring) in rings.enumerated() where index == 0 || level > .moderate {
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1
+            scale.toValue = 2.8
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.6
+            fade.toValue = 0
+            let group = CAAnimationGroup()
+            group.animations = [scale, fade]
+            group.duration = duration
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 0.6, 0.3, 1)
+            group.beginTime = ring.convertTime(now, from: nil) + Double(index) * duration / 2
+            ring.add(group, forKey: "ripple")
+        }
+    }
+
+    func stop() {
+        rings.forEach { $0.removeAnimation(forKey: "ripple") }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        guard let color else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            dot.backgroundColor = color.cgColor
+            rings.forEach { $0.backgroundColor = color.cgColor }
+            halo.backgroundColor = color.withAlphaComponent(0.16).cgColor
+        }
     }
 }

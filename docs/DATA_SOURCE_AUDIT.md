@@ -12,6 +12,7 @@
 | --- | --- | --- | --- |
 | CPU 总占用率、每核心占用率 | [host_processor_info](https://developer.apple.com/documentation/kernel/1502854-host_processor_info) 的 `PROCESSOR_CPU_LOAD_INFO` | A/D | 相邻两次采样的非空闲 tick 增量占总增量的比例。首次没有差值，显示 0。 |
 | 核心分组 | `IODeviceTree:/cpus` 的 `cluster-type`、`logical-cpu-id` | C | 按 `cluster-type` 划分超级核、性能核和能效核：M5 起 `P` 是超级核、`M` 是性能核，之前 `P` 是性能核，`E` 始终是能效核。只有一种核或读不到时按核心编号显示。 |
+| CPU 实际频率 | 私有的 IOReport：`CPU Stats → CPU Complex Performance States` 各簇的档位驻留时间；`pmgr` 的 `voltage-states*-sram` 频率表 | C/D | 只在面板或需要实时读数的设置页开着时读，关上后丢掉旧样本，重新打开后第二次采样才有数。每个簇取相邻两次采样之间不空闲档位（除去 IDLE、DOWN、OFF）的驻留时间，对频率表加权平均；整段空闲时沿用该簇上一次的值。频率表按数量级换算单位（M1–M3 是 Hz，M4 起是 kHz）。能效核读 1 号表，性能核读 5 号表，M5 起的表号取自开源工具 Stats、mactop 的源码，未实测；档位数和表长对不上的簇不显示频率，不猜。核心按设备树的 `cluster-type` 和 `cluster-id` 对应到簇，同类簇按 `cluster-id` 排序依次叫 PCPU、PCPU1……。CPU 区块标题显示最快那类核心按活跃时间加权的平均频率，悬停核心显示所在簇的频率和最高频率，降频时频率数字随降频状态变色。Intel 不显示。GPU 频率暂不显示：M3 上 GPU 有 15 档，频率表只有 13 档，对应关系没有查实。 |
 | 内存总量、已用量 | [ProcessInfo](https://developer.apple.com/documentation/foundation/processinfo) 的 `physicalMemory` 和 [host_statistics64](https://developer.apple.com/documentation/kernel/1502863-host_statistics64) 的 `HOST_VM_INFO64` | A/D | 已用量取总量减去 `(free_count + external_page_count) × 页大小`，最低为 0。提醒使用已用量占总量的比例。 |
 | 联动内存、压缩内存、App 内存 | `wire_count`、`compressor_page_count` 和已用量 | A/D | 前两项分别乘以页大小。App 内存由已用量扣除前两项估算，最低为 0。 |
 | 内存压力 | `sysctl kern.memorystatus_vm_pressure_level` | C | 独立于内存使用率。警告或严重时，面板将内存数字标红。 |
@@ -31,6 +32,7 @@
 | 整机功耗、适配器输入功率 | `PowerTelemetryData` 的 `SystemLoad`、`SystemPowerIn`；没有 `SystemLoad` 时读 SMC 的 `PSTR` | C/D | 遥测值从毫瓦换算为瓦，笔记本优先用它。`PSTR`（Mac mini、Mac Studio、iMac、Mac Pro 等没有电池遥测的机型）按类型解码：`flt`、整数、`ioft`（48.16 定点）以及位数能对上 16 位的 `spXY`、`fpXY`，只接受 0.5–500 W 的值，其余按读不到处理。菜单栏的功耗取整机负载。适配器输入功率仍只来自电池遥测。 |
 | 电池功率 | `Voltage`、`InstantAmperage` | C/D | 电压和电流分别换算为伏和安后相乘，正数表示电池充电，负数表示电池供电。 |
 | 电池温度 | `AppleSmartBattery.Temperature` 或电池包、电池的 `BatteryData.Temperature` | C/D | 原始值除以 100 得摄氏度。 |
+| 降频状态 | `notify_get_state` 读 `kOSThermalNotificationPressureLevelName`（`libkern/OSThermalNotification.h`） | B | 与 `powermetrics` 的 pressure level 同一口径：正常、中度、重度、Trapping、Sleeping。从中度起视为降频，温度区标题里中度标橙、重度及以上标红；降频时圆点向外扩散，程度越重越快，系统开了「减弱动态效果」就改成静止光圈。读不到时不显示。只反映因温度而起的限频，低电量模式等主动限速不算在内。 |
 | CPU、GPU 温度 | [SensorBridge](../Fanito/Services/SensorBridge.m) 的 IOHID 温度服务和 [SMC 读取器](../Fanito/Services/SMCSensorReader.swift) | C/D | 按 CPU、GPU 分组，对 10–120°C 的有效读数分别求平均（满载时 105°C 以上的读数也要算进去）。CPU 按顺序取第一个有读数的来源：IOHID 的 `pACC/eACC MTR Temp`；按 `machdep.cpu.brand_string` 的芯片代际（M1 到 M6、A18 Pro）选用的那一套 SMC 键；Intel 自己的键；最后是仅 Apple 芯片可用、与代际无关的 IOHID `PMU tdie*` 平均值；满载时它比 CPU 键表的平均值低 10 °C 以上（M3 Max 实测满载 60.7 °C 对 73.3 °C），所以只在本代键表读不到时才用。各代键名含义不同，不会混用。GPU 没有通用保底，只用 IOHID 的 `GPU MTR Temp` 或对应代际的 SMC 键。MTR CPU、tdie、GPU 的发现状态分别记录：只有 MTR CPU 与 GPU 都找到才停止探测；只有 tdie 或缺 GPU 的机型约每 5 分钟重新探测一次，tdie 不会顶替 MTR 的发现状态。每次采样把实际采用的来源（如 `HID MTR`、`SMC M5 table`、`PMU tdie`）和参与平均的传感器随快照保存，诊断报告的「当前读数」里显示。 |
 | SSD 温度 | NVMe SMART 的 `TEMPERATURE`；失败时 Apple 芯片取 IOHID `NAND CH*` 平均，Intel 取 SMC `TH0A` 到 `TH9V` 一类的键 | C/D | SMART 只读内置盘（`Protocol Characteristics` 的 `Physical Interconnect Location` 为 `Internal`）；内置盘全部读失败就算失败、走兜底与过期处理，不会改用外置盘驱动风扇曲线，只有完全没有内置 NVMe 时才读外置盘（不缓存）。按开尔文换算，只接受 10–120°C，读成功但温度无效（如 0 K）按失败处理。SMART 和兜底都失败时，历史图可能沿用旧值，调速曲线会排除标为过期的读数。 |
 | 风扇转速和范围 | SMC 的 `FNum`、`FxAc`、`FxMn`、`FxMx` | C | 逐台读取实际转速，缓存硬件范围。实际转速必须是有限值且小于 100000，否则跳过该风扇。无风扇或读不到时可能没有读数。SMC 返回「键不存在」的键 60 秒内不再读，之后允许重试（开机和唤醒时偶发的瞬时错误不会让键永久失效）。 |
@@ -49,11 +51,12 @@
 
 ## 4. 刷新节奏
 
-下表列出常规目标间隔。传感器读取耗时、手动刷新和窗口切换都会影响实际时间。打开面板或需要实时读数的设置页会加快刷新，单独打开「通用」或「关于」不会提高常规采样频率。温控额外触发的采样会跳过 CPU 负载、内存、网络、磁盘读写和 GPU 利用率。
+下表列出常规目标间隔。传感器读取耗时、手动刷新和窗口切换都会影响实际时间。打开面板或需要实时读数的设置页会加快刷新，单独打开「通用」或「关于」不会提高常规采样频率。温控额外触发的采样会跳过 CPU 负载、内存、网络、磁盘读写、GPU 利用率、降频状态和 CPU 频率。
 
 | 工作 | 常规间隔 | 按需调整 |
 | --- | --- | --- |
-| CPU、内存、网络和磁盘计数、GPU 利用率、风扇转速 | 实时界面可选 0.3、0.5、1、2、5 秒，默认 0.5 秒 | 后台常规采样间隔至少 2 秒。 |
+| CPU、内存、网络和磁盘计数、GPU 利用率、风扇转速、降频状态 | 实时界面可选 0.3、0.5、1、2、5 秒，默认 0.5 秒 | 后台常规采样间隔至少 2 秒。 |
+| CPU 实际频率 | 跟随实时界面的采样间隔 | 面板和实时设置页都关着时不读。 |
 | 主网卡、磁盘与 GPU 设备列表、启动卷容量 | 实时界面约 5 秒，后台约 60 秒 | 打开界面或强制刷新时可提前更新。 |
 | 电源、CPU 和 GPU 温度 | 实时界面约 5 秒，后台约 60 秒 | 运行预设或菜单栏显示温度、功耗时会加快读取。 |
 | 预设曲线评估 | 约 2 秒 | 选择 5 秒界面刷新也保留温控节奏。评估时仅在需要改变目标或重新接管时下发。 |

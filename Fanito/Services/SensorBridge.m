@@ -5,7 +5,9 @@
 #import <IOKit/IOCFPlugIn.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/storage/nvme/NVMeSMARTLibExternal.h>
+#import <libkern/OSThermalNotification.h>
 #import <math.h>
+#import <notify.h>
 #import <os/lock.h>
 
 typedef struct __IOHIDEvent *IOHIDEventRef;
@@ -386,4 +388,18 @@ BOOL FanitoNVMeSMARTRead(double *outTemperatureCelsius, uint8_t *outCriticalWarn
         }
     }
     return found;
+}
+
+int FanitoThermalPressureLevel(void) {
+    static int token = NOTIFY_TOKEN_INVALID;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
+    // 只留注册成功的 token，失败了下次采样再注册
+    if (token == NOTIFY_TOKEN_INVALID && notify_register_check(kOSThermalNotificationPressureLevelName, &token) != NOTIFY_STATUS_OK) {
+        token = NOTIFY_TOKEN_INVALID;
+    }
+    uint64_t level = 0;
+    BOOL ok = token != NOTIFY_TOKEN_INVALID && notify_get_state(token, &level) == NOTIFY_STATUS_OK;
+    os_unfair_lock_unlock(&lock);
+    return ok ? (int)level : -1;
 }
