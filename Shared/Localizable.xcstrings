@@ -1824,36 +1824,6 @@
         }
       }
     },
-    "Confirmed %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirmed %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "確認済み %@"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Подтверждено %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已确认 %@"
-          }
-        }
-      },
-      "generatesSymbol": false
-    },
     "Control point %d": {
       "extractionState": "manual",
       "localizations": {

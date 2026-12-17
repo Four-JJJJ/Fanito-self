@@ -1883,6 +1883,41 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(helper.explicitRequests, [true, true])
     }
 
+    func testPresetInfoLineKeepsItsHeightWhileReadingsChange() async throws {
+        // 英文、俄文这一行曾在「按某温度调节 + 已确认转速」时折成两行，下发新转速的那一下变成「正在应用」只剩一行，面板跟着一抽一放
+        let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer {
+            UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain)
+            NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        }
+        let controller = try await makeReadyController()
+        try await engage(controller, .builtIn(.strong))
+        let section = FanControlSection(fanController: controller)
+        defer { section.refresh(active: false) }
+        var heights: [AppLanguage: [String: CGFloat]] = [:]
+        func record(_ state: String) {
+            for language in AppLanguage.allCases {
+                UserDefaults.standard.setVolatileDomain(saved.merging(["appLanguage": language.rawValue]) { $1 },
+                                                        forName: UserDefaults.argumentDomain)
+                NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+                section.refresh(active: true)
+                heights[language, default: [:]][state] = section.frame.height
+            }
+        }
+        for celsius in stride(from: 45.0, through: 95, by: 5) {
+            controller.update(with: snapshot(fans: [fan(0, manual: true), fan(1, manual: true)], celsius: celsius, forceTest: true))
+            // 温度一变就下发新转速，这一下是「正在应用」，等硬件确认后才回到「按某温度调节」
+            record("\(celsius) \(controller.phase)")
+            try await waitUntil { controller.phase == .controlled && controller.controlTemperature == celsius }
+            record("\(celsius) \(controller.phase)")
+        }
+        XCTAssertTrue(heights[.english]?.keys.contains { $0.hasSuffix("applying") } == true, "要覆盖到正在应用的那一下")
+        XCTAssertEqual(heights.count, AppLanguage.allCases.count)
+        for (language, values) in heights {
+            XCTAssertEqual(Set(values.values).count, 1, "\(language): \(values.sorted { $0.key < $1.key })")
+        }
+    }
+
     // MARK: - 工具
 
     private static let minimumRPM = 1200.0

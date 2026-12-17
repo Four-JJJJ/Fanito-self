@@ -144,7 +144,7 @@ final class FanControlSection: NSView {
         picker.setAccessibilityLabel(FanitoLocalization.string("Fan mode"))
         picker.update(titles: [FanitoLocalization.string("Auto")] + presets.map(\.modeTitle) + [FanitoLocalization.string("Manual")],
                       selected: modes.firstIndex(of: controller.mode) ?? -1, opening: opening)
-        let top = updateInfo(at: picker.frame.maxY, values: values)
+        let top = updateInfo(at: picker.frame.maxY)
         let relocalize = language != FanitoLocalization.currentLanguage
         language = FanitoLocalization.currentLanguage
         if relocalize || service?.state != controller.serviceState {
@@ -236,7 +236,7 @@ final class FanControlSection: NSView {
     }
 
     /// 区分用户选择的模式和硬件已确认的模式。交还、等待授权或写入失败时不误报。
-    private func updateInfo(at top: CGFloat, values: [Double?]) -> CGFloat {
+    private func updateInfo(at top: CGFloat) -> CGFloat {
         let phase = controller.phase
         let applying = phase == .applying || phase == .releasing
         var text = ""
@@ -253,10 +253,6 @@ final class FanControlSection: NSView {
                 let temperature = PanelFormat.degrees(celsius, unit: .current, showUnit: true)
                 text = FanitoLocalization.format("Adjusting by %@ at %@", curve.sensor.title, temperature)
                 highlight = temperature
-            }
-            let rpms = values.compactMap { $0.map(PanelFormat.rpm) }
-            if !rpms.isEmpty && rpms.count == values.count {
-                trailing = FanitoLocalization.format("Confirmed %@", rpms.joined(separator: " · "))
             }
         case (.controlled, .manual) where controller.activeMode == .manual:
             if let remaining {
