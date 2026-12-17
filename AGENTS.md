@@ -12,10 +12,12 @@
 ## 修改原则
 
 - 修改前先搜索并完整阅读最相近的现有实现，复用现有组件、颜色、动画、布局和状态管理方式。
+- 改代码前先读 @LESSONS.md：以前做过又返工的事和由此得出的规则。怎么记、怎么计数和升级，写在它的开头。
 - 只修改当前需求直接涉及的代码；禁止顺手重构、格式化无关文件或增加未要求的机制。
 - 不为省一点性能牺牲用户看到的结果，也不为它绕复杂逻辑。面板关着时降频采样、跳过采样、按开关走两套节奏这类做法，一律不做：它们省下的 CPU 微乎其微，换来的是打开面板时曲线只有半截、历史缺一段、读数滞后，修的时候还要再绕一圈。2026-12-17 就因为面板关着时把采样从 1 秒降到 2 秒，GPU 小图打开时只剩右半截。性能优化只做不改变显示结果的（如内容没变就不重画）；确实需要降频时，先实测能省多少，再问用户。
 - 涉及首页卡片时，优先复用 `DashboardGrid.swift`、`SummaryView.swift` 和 `Motion.swift` 中的布局与动画基线。
-- 保留现有 `PreferenceKey`、`UserDefaults` 和 `@AppStorage` 的持久化兼容性；需要改变已保存数据结构时必须明确处理迁移。
+- 保留现有 `PreferenceKey`、`UserDefaults` 和 `@AppStorage` 的持久化兼容性；需要改变已保存数据结构时必须明确处理迁移。迁移和改默认值的测试要带着用户自己设过的值跑，确认不会被覆盖。
+- 读取或解析失败就是「不知道」，不能当成 0、空或没变：温度读不到不能当成 0 度去降转速，存档解析不了不能当成空的再写回去覆盖。要么保留上一次的值，要么明确显示读取失败。
 - 不得把密钥、令牌、证书、签名材料或本机凭据写入仓库。
 - 除「开发流程」里已授权的步骤外，未经用户在当前任务中明确允许，不得 commit、push、创建分支或使用 Git worktree。
 - 未经用户明确允许，不得使用浏览器控制或 Computer Use 做界面操作和视觉验收。
@@ -26,7 +28,7 @@
 
 1. 开工：在主 checkout 里从 master 拉出 worktree，放在仓库外的同级目录：`git worktree add -b feat/<名字> ../Fanito-worktrees/<名字> master`。名字用简短的英文短横线格式，修 bug 用 `fix/` 前缀。
 2. 开发和验收都在 worktree 里完成。「构建与验证」和「运行最新版」的命令照常在 worktree 目录下执行，`$PWD/DerivedData` 就是 worktree 自己的构建目录，首次构建会完整编译一遍。
-3. 合并：验收通过后，在 worktree 里提交（一句中文大白话），先 `git rebase master`，再回到主 checkout 执行 `git merge --ff-only <分支>`，保持 master 的线性历史。如果主 checkout 里有未提交的改动和本次改到的文件冲突，就停下来问。
+3. 合并：验收通过后，在 worktree 里提交（一句中文大白话；一次任务里有几件互不相干的改动，就分成几个提交），先 `git rebase master`，再回到主 checkout 执行 `git merge --ff-only <分支>`，保持 master 的线性历史。如果主 checkout 里有未提交的改动和本次改到的文件冲突，就停下来问。
 4. 换回主 checkout 的构建：合并后在主 checkout 重新执行 Debug 构建，按「运行最新版」关掉从 worktree 启动的实例，改为启动主 checkout 的产物。App 发现自己的路径变了，会重新注册风扇控制服务（`FanServiceManager.needsReRegistration`），所以这一步必须在删除 worktree 之前完成，否则已注册的服务会指向一个已被删除的 App。
 5. 清理：`git worktree remove ../Fanito-worktrees/<名字>`，再 `git branch -d <分支>`。
 
@@ -45,6 +47,7 @@ xcodebuild test -project Fanito.xcodeproj -scheme Fanito -destination 'platform=
 
 - 控制器测试用 `FanitoTests/Support` 里的假服务和测试专用的偏好域，不得连真实控制服务、写用户的偏好或碰风扇。
 - 风扇控制的审查意见要先写成会失败的测试再修。
+- 修 Bug 补的测试，要把旧代码临时放回去跑一遍，亲眼看到它失败（断言失败才算，编译错误或被跳过不算），在汇报里写明失败信息，再恢复修复确认通过。
 - 构建失败时必须保留当前运行实例，并先报告或修复构建错误，不得启动失败或过期的产物。
 
 ## 运行最新版
@@ -59,7 +62,7 @@ xcodebuild test -project Fanito.xcodeproj -scheme Fanito -destination 'platform=
 - 完整发布说明以 `docs/RELEASING.md` 为准；任何发布方式都不得手工修改生成的 `appcast.xml`，不得删除或移动已经发布的版本标签。
 - **重要（覆盖全局 `mac-release` 技能）**：Fanito 已全面迁移到局域网 Mac mini 的 GitHub Self-hosted Runner 自动发版（`.github/workflows/release.yml` → `Seaony/mac-release-hub`）。**绝对不要在主力机本地运行 `~/.agents/skills/mac-release/scripts/mac-release` 或手工执行构建、签名、公证**；Fanito 专属差异配置仍在 `scripts/release-config.sh`。
 - 用户要求“发版 / 发布新版本”时，AI 必须按以下闭环执行：
-  1. 确认所有待发源码已合并到 `master`、工作区干净，并已推送到 `origin/master`（若用户未指定版本号，先用 `gh release list --limit 1` 查上一版后确定新版本号；如有手写更新说明先提交 `docs/release-notes/v<版本号>.md`）。
+  1. 先按 `LESSONS.md` 开头的办法，把上一个标签以来的提交扫一遍，补记漏掉的返工。再确认所有待发源码已合并到 `master`、工作区干净，并已推送到 `origin/master`（若用户未指定版本号，先用 `gh release list --limit 1` 查上一版后确定新版本号；如有手写更新说明先提交 `docs/release-notes/v<版本号>.md`）。
   2. **常规正式发版**：打注释标签并推送，自动触发 Mac mini Runner：
      ```bash
      git tag -a v<MAJOR.MINOR.PATCH> -m "Fanito <MAJOR.MINOR.PATCH>"
