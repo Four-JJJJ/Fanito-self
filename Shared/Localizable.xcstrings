@@ -922,6 +922,36 @@
         }
       }
     },
+    "Another user's Fanito is controlling the fans.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another user's Fanito is controlling the fans."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のユーザのFanitoがファンを制御しています。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вентиляторами управляет Fanito другого пользователя."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一位用户的 Fanito 正在控制风扇。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "App memory": {
       "extractionState": "manual",
       "localizations": {
@@ -1066,6 +1096,36 @@
           }
         }
       }
+    },
+    "Average": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Average"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Среднее"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "Average fan speed": {
       "extractionState": "manual",
@@ -1764,6 +1824,36 @@
         }
       }
     },
+    "Confirmed %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmed %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認済み %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтверждено %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已确认 %@"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "Control point %d": {
       "extractionState": "manual",
       "localizations": {
@@ -1992,35 +2082,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法安装风扇控制服务："
-          }
-        }
-      }
-    },
-    "Couldn't update the fan control service:": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't update the fan control service:"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ファンのコントロールサービスを更新できませんでした:"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось обновить службу управления вентиляторами:"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法更新风扇控制服务："
           }
         }
       }
@@ -2721,35 +2782,6 @@
         }
       }
     },
-    "Estimated · %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimated · %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "推定 · %@"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Оценка · %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "预估 · %@"
-          }
-        }
-      }
-    },
     "Every spin, just right.": {
       "extractionState": "manual",
       "localizations": {
@@ -2982,6 +3014,156 @@
         }
       }
     },
+    "Fan control needs a fresh reading.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fan control needs a fresh reading."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "制御には最新の測定値が必要です。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для управления нужны свежие показания."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调速需要新的读数。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "Fan control status is unknown.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fan control status is unknown."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファンの制御状態が不明です。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Состояние управления вентиляторами неизвестно."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇控制状态未知。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "Fan control was interrupted. Open Fanito to check the fans.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fan control was interrupted. Open Fanito to check the fans."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファン制御が中断されました。Fanitoを開いてファンを確認してください。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Управление прервано. Откройте Fanito и проверьте вентиляторы."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇控制已中断。请打开 Fanito 检查风扇。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "Fan control was not confirmed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fan control was not confirmed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファン制御を確認できませんでした。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Управление вентиляторами не подтверждено."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇接管尚未确认。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "Fan fault detected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fan fault detected"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファンの異常を検出しました"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обнаружена неисправность вентилятора"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到风扇故障"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "Fan mode": {
       "extractionState": "manual",
       "localizations": {
@@ -3010,6 +3192,36 @@
           }
         }
       }
+    },
+    "Fan protection stopped control. Check the fans and temperature before choosing a mode again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fan protection stopped control. Check the fans and temperature before choosing a mode again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全のため制御を停止しました。ファンと温度を確認してからモードを選び直してください。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Защита остановила управление. Проверьте вентиляторы и температуру, затем выберите режим заново."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保护机制已停止调速。请检查风扇和温度后重新选择模式。"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "Fan readings unavailable": {
       "extractionState": "manual",
@@ -3743,6 +3955,36 @@
         }
       }
     },
+    "Hottest": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hottest"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最高"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Максимум"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最热"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "Icon + value": {
       "extractionState": "manual",
       "localizations": {
@@ -4351,6 +4593,36 @@
           }
         }
       }
+    },
+    "Memory alerts use the percentage of RAM in use, independent of memory pressure.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory alerts use the percentage of RAM in use, independent of memory pressure."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモリの通知はメモリプレッシャーに関係なく、使用率に基づきます。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оповещения зависят от доли занятой памяти независимо от нагрузки на память."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内存提醒按已用内存占比触发，与内存压力无关。"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "Memory usage is high": {
       "extractionState": "manual",
@@ -4997,35 +5269,6 @@
         }
       }
     },
-    "Not handed back yet; Fanito is still controlling the fans": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not handed back yet; Fanito is still controlling the fans"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "まだ戻せていません。ファンはFanitoが制御しています"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Управление ещё не возвращено: вентиляторами по-прежнему управляет Fanito"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还没交还成功，风扇仍由 Fanito 控制"
-          }
-        }
-      }
-    },
     "Notification banner": {
       "extractionState": "manual",
       "localizations": {
@@ -5051,35 +5294,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "通知横幅"
-          }
-        }
-      }
-    },
-    "Notification permission was not granted.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notification permission was not granted."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通知が許可されていません。"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Разрешение на уведомления не получено."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未获得通知权限。"
           }
         }
       }
@@ -5229,34 +5443,35 @@
         }
       }
     },
-    "Now %d° · %d%%": {
+    "Now %d° · Confirmed %d%%": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Now %d° · %d%%"
+            "value": "Now %d° · Confirmed %d%%"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "現在 %d° · %d%%"
+            "value": "現在 %d° · 確認済み %d%%"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сейчас %d° · %d%%"
+            "value": "Сейчас %d° · Подтверждено %d%%"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "现在 %d° · %d%%"
+            "value": "当前 %d° · 已确认 %d%%"
           }
         }
-      }
+      },
+      "generatesSymbol": false
     },
     "Now %d° → %d%%": {
       "extractionState": "manual",
@@ -5699,6 +5914,66 @@
           }
         }
       }
+    },
+    "Planned %d%%": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Planned %d%%"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予定 %d%%"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "План %d%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计划 %d%%"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "Planned · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Planned · %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予定 · %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "План · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计划 · %@"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "Play sound": {
       "extractionState": "manual",
@@ -6686,35 +6961,6 @@
         }
       }
     },
-    "Slowing to %d%%": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Slowing to %d%%"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d%%まで減速中"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Снижение до %d%%"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在降到 %d%%"
-          }
-        }
-      }
-    },
     "Speed": {
       "extractionState": "manual",
       "localizations": {
@@ -6740,35 +6986,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "转速"
-          }
-        }
-      }
-    },
-    "Speeding up to %d%%": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speeding up to %d%%"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d%%まで加速中"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Повышение до %d%%"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在升到 %d%%"
           }
         }
       }
@@ -7092,6 +7309,36 @@
         }
       }
     },
+    "Target, not applied yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target, not applied yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標値、未適用"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цель ещё не применена"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标，未生效"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "Temp": {
       "extractionState": "manual",
       "localizations": {
@@ -7149,6 +7396,36 @@
           }
         }
       }
+    },
+    "Temperature aggregation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temperature aggregation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "温度の集計"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расчёт температуры"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "温度取值"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "Temperature source": {
       "extractionState": "manual",
@@ -7324,6 +7601,36 @@
         }
       }
     },
+    "The drive changed. Select the preset again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The drive changed. Select the preset again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドライブが変わりました。プリセットを選び直してください。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диск изменился. Выберите профиль заново."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘已更换，请重新选择预设。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "The fan control service did not reply in time.": {
       "extractionState": "manual",
       "localizations": {
@@ -7469,6 +7776,96 @@
         }
       }
     },
+    "The fan control service rejected the request (%@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fan control service rejected the request (%@)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファン制御サービスが要求を拒否しました（%@）"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Служба управления вентиляторами отклонила запрос (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇控制服务拒绝了请求（%@）"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "The fan control service version does not match Fanito.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fan control service version does not match Fanito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "制御サービスのバージョンがFanitoと一致しません。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Версия службы управления несовместима с Fanito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "控制服务版本与 Fanito 不匹配。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "The fan controller could not read %@ (%@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fan controller could not read %@ (%@)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファンコントローラが%@を読み取れませんでした（%@）"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Контроллер вентиляторов не смог прочитать %@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇控制器无法读取 %@（%@）"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "The fan controller didn't let macOS take the fans back (%@)": {
       "extractionState": "manual",
       "localizations": {
@@ -7585,6 +7982,36 @@
         }
       }
     },
+    "The fans are still in manual mode.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fans are still in manual mode."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファンは手動モードのままです。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вентиляторы всё ещё в ручном режиме."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇仍停在手动转速。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "The fans couldn't be handed back to macOS": {
       "extractionState": "manual",
       "localizations": {
@@ -7614,6 +8041,66 @@
         }
       }
     },
+    "The fans may still be running at manual speeds.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fans may still be running at manual speeds."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファンが引き続き手動の回転数で動作している可能性があります。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вентиляторы могут продолжать работать на заданной вручную скорости."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风扇可能仍在按手动转速运行。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
+    "The hand-back to macOS has not been confirmed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The hand-back to macOS has not been confirmed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOSへの制御の返却を確認できません。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возврат управления macOS не подтверждён."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未确认已交还 macOS。"
+          }
+        }
+      },
+      "generatesSymbol": false
+    },
     "The preset and its curve will be removed.": {
       "extractionState": "manual",
       "localizations": {
@@ -7642,6 +8129,36 @@
           }
         }
       }
+    },
+    "The previous mode could not be restored in time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The previous mode could not be restored in time."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回のモードを時間内に復元できませんでした。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось вовремя восстановить предыдущий режим."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能及时恢复上次的模式。"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "The speed range of fan %@ is unknown, so the fans can't all be controlled.": {
       "extractionState": "manual",
@@ -8077,6 +8594,36 @@
           }
         }
       }
+    },
+    "Time until handback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time until handback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS に戻すまで"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "До возврата macOS"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "距交还 macOS"
+          }
+        }
+      },
+      "generatesSymbol": false
     },
     "Top CPU Apps": {
       "extractionState": "manual",
