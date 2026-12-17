@@ -44,7 +44,7 @@ Monitoring works without the fan control service. Temperature, power and fan spe
 
 In **General**, choose light or dark mode, switch between English and Simplified Chinese, launch at login or set the refresh interval from 0.3 to 5 seconds. Fanito slows routine sampling when live views are closed.
 
-Settings use the macOS accent color. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
+Settings use the macOS accent color. Each fan in the panel has five rounded blades that spin with its measured speed. The rim and hub stay still. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
 
 In **General → Appearance → Font**, choose an installed text font for the menu bar reading, panel and settings pages. Choose **System font** to return to the default. macOS menus and dialogs keep their system font.
 

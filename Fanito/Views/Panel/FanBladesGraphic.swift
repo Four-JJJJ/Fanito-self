@@ -2,57 +2,25 @@ import AppKit
 import QuartzCore
 
 /// 叶片只画一次，变速时调整图层的本地时间，保持转角连续。
-final class FanBladesGraphic: NSView {
-    override var isFlipped: Bool { true }
-
+final class FanReadoutGraphic: NSView {
     private let rotor = CALayer()
-    private let ring = CAShapeLayer()
-    private let hub = CAShapeLayer()
 
-    init(size: CGFloat = 34) {
-        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 34, height: 34))
         wantsLayer = true
         setAccessibilityElement(false)
-        let scale = size / 100
-        var transform = CGAffineTransform(scaleX: scale, y: scale)
-        ring.path = CGPath(ellipseIn: CGRect(x: 3, y: 3, width: 94, height: 94), transform: &transform)
-        ring.lineWidth = scale * 2
-        hub.path = CGPath(ellipseIn: CGRect(x: 42, y: 42, width: 16, height: 16), transform: &transform)
-        for part in [ring, rotor, hub] {
-            part.frame = bounds
-            layer?.addSublayer(part)
-        }
-        for blade in Self.blades {
-            let shape = CAShapeLayer()
-            shape.frame = bounds
-            shape.path = blade.path.copy(using: &transform)
-            shape.opacity = blade.opacity
-            rotor.addSublayer(shape)
-        }
+        let housing = CALayer()
+        housing.frame = bounds
+        housing.contents = NSImage(named: "FanHousing")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        layer?.addSublayer(housing)
+        rotor.frame = bounds
+        rotor.contents = NSImage(named: "FanRotor")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         rotor.speed = 0
-        updateColors()
+        layer?.addSublayer(rotor)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let ink = FanitoPalette.foreground
-            ring.fillColor = ink.opacity(0.06).cgColor
-            ring.strokeColor = ink.opacity(0.16).cgColor
-            hub.fillColor = ink.opacity(0.95).cgColor
-            for case let blade as CAShapeLayer in rotor.sublayers ?? [] { blade.fillColor = ink.cgColor }
-            CATransaction.commit()
-        }
-    }
 
     func update(rpm: Double, active: Bool) {
         let speed = active && rpm > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -78,6 +46,59 @@ final class FanBladesGraphic: NSView {
             rotor.add(spin, forKey: "spin")
         }
         CATransaction.commit()
+    }
+}
+
+/// 服务提示和菜单栏保留原来的四叶图标。
+final class FanBladesGraphic: NSView {
+    override var isFlipped: Bool { true }
+
+    private let rotor = CALayer()
+    private let ring = CAShapeLayer()
+    private let hub = CAShapeLayer()
+
+    init(size: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        wantsLayer = true
+        setAccessibilityElement(false)
+        let scale = size / 100
+        var transform = CGAffineTransform(scaleX: scale, y: scale)
+        ring.path = CGPath(ellipseIn: CGRect(x: 3, y: 3, width: 94, height: 94), transform: &transform)
+        ring.lineWidth = scale * 2
+        hub.path = CGPath(ellipseIn: CGRect(x: 42, y: 42, width: 16, height: 16), transform: &transform)
+        for part in [ring, rotor, hub] {
+            part.frame = bounds
+            layer?.addSublayer(part)
+        }
+        for blade in Self.blades {
+            let shape = CAShapeLayer()
+            shape.frame = bounds
+            shape.path = blade.path.copy(using: &transform)
+            shape.opacity = blade.opacity
+            rotor.addSublayer(shape)
+        }
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let ink = FanitoPalette.foreground
+            ring.fillColor = ink.opacity(0.06).cgColor
+            ring.strokeColor = ink.opacity(0.16).cgColor
+            hub.fillColor = ink.opacity(0.95).cgColor
+            for case let blade as CAShapeLayer in rotor.sublayers ?? [] { blade.fillColor = ink.cgColor }
+            CATransaction.commit()
+        }
     }
 
     private nonisolated static let blades: [(path: CGPath, opacity: Float)] = {

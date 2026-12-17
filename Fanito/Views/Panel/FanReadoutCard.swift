@@ -7,7 +7,7 @@ final class FanReadoutCard: NSView {
     override var isFlipped: Bool { true }
     static let height: CGFloat = 87
     static let barY: CGFloat = 62
-    let blades = FanBladesGraphic()
+    let blades = FanReadoutGraphic()
     let slider = FanSlider(frame: .zero)
     private var showsManualControls = false
     private let percent = fanText(12, .semibold, color: FanitoPalette.foreground, digits: true)

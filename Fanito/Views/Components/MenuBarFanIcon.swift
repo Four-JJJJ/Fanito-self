@@ -8,7 +8,7 @@ enum MenuBarIcon {
     static let fanSymbol = "fanblades"
 
     static func image(symbol: String) -> NSImage {
-        // 风扇用面板里那个实心四叶风扇，不用系统的线条符号
+        // 菜单栏保留实心四叶风扇，不用系统的线条符号
         if symbol == fanSymbol { return fanImage }
         let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
         guard let source = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?

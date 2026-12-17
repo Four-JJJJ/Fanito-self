@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="102" height="102" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="rim" x2="100%" y2="100%">
+      <stop stop-color="#fafcff"/>
+      <stop offset="33.333%" stop-color="#89959f"/>
+      <stop offset="66.667%" stop-color="#525e67"/>
+      <stop offset="100%" stop-color="#dbe3e8"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(50 50)">
+    <circle r="48" fill="url(#rim)"/>
+    <circle r="46.6" fill="#1e272e"/>
+    <circle r="44.8" fill="#10181e"/>
+    <circle r="14.8" fill="#0c1419"/>
+    <circle r="13.1" fill="url(#rim)"/>
+    <circle r="11.8" fill="#39434c"/>
+    <circle r="4.8" fill="#151f25"/>
+    <circle r="3.2" fill="#c1ccd3"/>
+  </g>
+</svg>

@@ -11,6 +11,26 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertEqual(FanitoSettingsTheme.focus, NSColor.keyboardFocusIndicatorColor)
     }
 
+    func testFanReadoutSpinsOnlyTheBlades() throws {
+        let graphic = FanReadoutGraphic()
+        let layers = try XCTUnwrap(graphic.layer?.sublayers)
+        XCTAssertEqual(layers.count, 2)
+        let housing = try XCTUnwrap(layers.first)
+        let rotor = try XCTUnwrap(layers.last)
+        XCTAssertNotNil(housing.contents)
+        XCTAssertNotNil(rotor.contents)
+        graphic.update(rpm: 3000, active: true)
+        XCTAssertNil(housing.animation(forKey: "spin"))
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertNil(rotor.animation(forKey: "spin"))
+        } else {
+            XCTAssertNotNil(rotor.animation(forKey: "spin"))
+            XCTAssertEqual(rotor.speed, 1.5)
+        }
+        graphic.update(rpm: 0, active: true)
+        XCTAssertNil(rotor.animation(forKey: "spin"))
+    }
+
     func testFanBarUsesActualRPMAndNeutralColorsInBothAppearances() throws {
         let card = FanReadoutCard(frame: NSRect(x: 0, y: 0, width: 172, height: FanReadoutCard.height))
         let fan = FanUsage(index: 0, name: "Fan", revolutionsPerMinute: 2000, minimumRPM: 1000, maximumRPM: 5000)
