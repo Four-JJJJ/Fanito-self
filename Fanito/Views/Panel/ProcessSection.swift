@@ -192,12 +192,12 @@ final class ProcessSection: NSView {
             updateTitles()
             renderedRevision = -1
         }
-        // 只数程序坞里有图标的应用，菜单栏小工具和后台进程不算。
-        let count = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.count
-        let apps = FanitoLocalization.format("%d apps", count)
-        if appsLabel.stringValue != apps {
-            appsLabel.stringValue = apps
-            appsLabel.sizeToFit()
+        if let count = data?.appCount {
+            let apps = FanitoLocalization.format("%d apps", count)
+            if appsLabel.stringValue != apps {
+                appsLabel.stringValue = apps
+                appsLabel.sizeToFit()
+            }
         }
         totalValue.setNumericText(PanelFormat.percent(monitor.snapshot.cpu.total))
         totalValue.setFrameOrigin(NSPoint(x: chevron.frame.minX - 4 - totalValue.frame.width + 2,
@@ -349,9 +349,7 @@ final class ProcessSection: NSView {
     }
 
     private func updateRows(_ top: [AppCPUUsage], animated: Bool) {
-        let running = Set(NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular }
-            .compactMap { $0.bundleURL?.standardizedFileURL.path })
+        let running = data?.runningAppPaths ?? []
         let own = Bundle.main.bundleURL.standardizedFileURL.path
         var seen: Set<String> = []
         for (index, group) in top.enumerated() {

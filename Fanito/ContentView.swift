@@ -69,6 +69,18 @@ final class FanitoPanel: NSPanel {
         return NSRect(x: x, y: max(visible.minY, top - height), width: 400, height: height)
     }
 
+    /// 启动时先透明地排版、画一遍，第一次点开不用现建图层、字体和图表缓存
+    func prewarm() {
+        content.start(maxHeight: 900)
+        alphaValue = 0
+        orderFrontRegardless()
+        displayIfNeeded()
+        CATransaction.flush()
+        orderOut(nil)
+        alphaValue = 1
+        content.stop()
+    }
+
     func present(from button: NSStatusBarButton) {
         guard let host = button.window else { return }
         let rect = host.convertToScreen(button.convert(button.bounds, to: nil))

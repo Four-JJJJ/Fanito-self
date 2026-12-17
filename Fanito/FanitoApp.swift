@@ -39,6 +39,12 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] _ in self?.applyPreferences() }
             .store(in: &subscriptions)
         installMouseMovedRouting()
+        // 第一次点开时现建面板、现画一遍要两百多毫秒，启动后先建好预热
+        DispatchQueue.main.async { [weak self] in
+            guard let self, panel == nil else { return }
+            panel = makePanel()
+            panel?.prewarm()
+        }
         // 再次启动 Fanito（比如从 DMG 里）时，由新进程通知这里打开设置窗口
         DistributedNotificationCenter.default().addObserver(
             forName: SingleInstance.openSettingsNotification, object: nil, queue: .main
@@ -54,14 +60,16 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
 
     private func presentPanel(_ sender: NSStatusBarButton) {
         // 字体变化后，连同已测量的布局和图表标签一起更新。
-        if panel?.fontFamily != FanitoFont.family {
-            panel = FanitoPanel(
-                monitor: monitor, fanController: fanController, updates: updates,
-                isPointerOverStatusItem: { [weak self] in self?.label?.isPointerOverStatusItem == true },
-                openSettings: { [weak self] in self?.openSettings() }
-            )
-        }
+        if panel?.fontFamily != FanitoFont.family { panel = makePanel() }
         panel?.present(from: sender)
+    }
+
+    private func makePanel() -> FanitoPanel {
+        FanitoPanel(
+            monitor: monitor, fanController: fanController, updates: updates,
+            isPointerOverStatusItem: { [weak self] in self?.label?.isPointerOverStatusItem == true },
+            openSettings: { [weak self] in self?.openSettings() }
+        )
     }
 
     @objc private func openSettings() {

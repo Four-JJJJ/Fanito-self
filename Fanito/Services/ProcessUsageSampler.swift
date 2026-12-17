@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// 合并到同一个应用（或同一类系统进程）下的 CPU 占用
 nonisolated struct AppCPUUsage: Equatable, Sendable {
@@ -30,6 +30,10 @@ nonisolated struct AppCPUUsage: Equatable, Sendable {
 nonisolated struct ProcessCPUSnapshot: Equatable, Sendable {
     var groups: [AppCPUUsage]
     var processCount: Int
+    /// 程序坞里有图标的应用数，菜单栏小工具和后台进程不算
+    var appCount = 0
+    /// 这些应用的路径，用来判断哪一行能退出
+    var runningAppPaths: Set<String> = []
 }
 
 nonisolated enum ProcessCPU {
@@ -66,7 +70,12 @@ nonisolated enum ProcessCPU {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
         let samples = parse(String(decoding: data, as: UTF8.self), excluding: process.processIdentifier)
-        return group(samples, cores: ProcessInfo.processInfo.activeProcessorCount)
+        var snapshot = group(samples, cores: ProcessInfo.processInfo.activeProcessorCount)
+        // 现查运行中应用一次要 10 毫秒左右，放在主线程上每次刷新都会卡一下，跟 ps 一起在后台查
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        snapshot.appCount = apps.count
+        snapshot.runningAppPaths = Set(apps.compactMap { $0.bundleURL?.standardizedFileURL.path })
+        return snapshot
     }
 
     static func parse(_ output: String, excluding excluded: Int32? = nil) -> [Sample] {
