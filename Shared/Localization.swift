@@ -4,9 +4,13 @@ import os
 enum AppLanguage: String, CaseIterable, Identifiable {
     case english = "en"
     case simplifiedChinese = "zh-Hans"
+    case japanese = "ja"
+    case russian = "ru"
 
     private nonisolated static let englishLocale = Locale(identifier: "en")
     private nonisolated static let simplifiedChineseLocale = Locale(identifier: "zh-Hans")
+    private nonisolated static let japaneseLocale = Locale(identifier: "ja")
+    private nonisolated static let russianLocale = Locale(identifier: "ru")
 
     nonisolated var id: String { rawValue }
 
@@ -14,13 +18,18 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         switch self {
         case .english: Self.englishLocale
         case .simplifiedChinese: Self.simplifiedChineseLocale
+        case .japanese: Self.japaneseLocale
+        case .russian: Self.russianLocale
         }
     }
 
+    /// 语言选择器里显示的名字，用该语言自己的写法
     nonisolated var title: String {
         switch self {
         case .english: "English"
-        case .simplifiedChinese: "Chinese"
+        case .simplifiedChinese: "简体中文"
+        case .japanese: "日本語"
+        case .russian: "Русский"
         }
     }
 }
@@ -46,16 +55,20 @@ enum FanitoLocalization {
         return lock
     }()
 
-    /// 一次性加载简体中文词表到内存，避免每次 UI 刷新都查磁盘 `.lproj` 路径和创建 `Bundle`
-    private nonisolated static let simplifiedChineseTable: [String: String] = {
-        guard let path = Bundle.main.path(forResource: AppLanguage.simplifiedChinese.rawValue, ofType: "lproj"),
+    /// 各语言词表首次用到时一次性加载到内存，避免每次 UI 刷新都查磁盘 `.lproj` 路径和创建 `Bundle`
+    private nonisolated static let simplifiedChineseTable = loadTable(.simplifiedChinese)
+    private nonisolated static let japaneseTable = loadTable(.japanese)
+    private nonisolated static let russianTable = loadTable(.russian)
+
+    private nonisolated static func loadTable(_ language: AppLanguage) -> [String: String] {
+        guard let path = Bundle.main.path(forResource: language.rawValue, ofType: "lproj"),
               let stringsPath = Bundle(path: path)?.path(forResource: "Localizable", ofType: "strings"),
               let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: String]
         else {
             return [:]
         }
         return dict
-    }()
+    }
 
     nonisolated static var currentLanguage: AppLanguage {
         languageLock.withLock { $0 }
@@ -73,6 +86,10 @@ enum FanitoLocalization {
             return key
         case .simplifiedChinese:
             return simplifiedChineseTable[key] ?? key
+        case .japanese:
+            return japaneseTable[key] ?? key
+        case .russian:
+            return russianTable[key] ?? key
         }
     }
 

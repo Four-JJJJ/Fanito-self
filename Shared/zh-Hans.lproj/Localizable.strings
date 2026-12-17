@@ -164,6 +164,7 @@
 "Power adapter" = "电源适配器";
 "Fan" = "风扇";
 "Fans" = "风扇";
+"Fans (axis label)" = "风扇";
 "Battery health" = "电池健康度";
 "Cycle count" = "循环次数";
 "Normal" = "正常";

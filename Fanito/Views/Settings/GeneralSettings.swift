@@ -60,7 +60,7 @@ final class GeneralSettings: SettingsPage {
             ) { FanitoFont.select($0) }),
             FanitoSideRow(languageTitle, control: FanitoMenuPicker(
                 title: languageTitle, selection: FanitoLocalization.currentLanguage,
-                options: [(.english, "English"), (.simplifiedChinese, "简体中文")],
+                options: AppLanguage.allCases.map { ($0, $0.title) },
                 action: FanitoLocalization.setLanguage
             )),
             FanitoSideRow(unitTitle, control: unit)

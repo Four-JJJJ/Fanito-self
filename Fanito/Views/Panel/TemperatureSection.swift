@@ -402,7 +402,9 @@ final class TemperatureSection: NSView {
         peakLabel.stringValue = FanitoLocalization.string("Peak")
         peakLabel.toolTip = FanitoLocalization.string("Highest CPU, GPU, SSD or battery temperature in this time range.")
         peakValue.toolTip = peakLabel.toolTip
-        fansLabel.stringValue = FanitoLocalization.string("Fans")
+        // 右侧刻度栏只有约 26pt，俄语全称放不下，词表给了缩写；英文没有缩写，键本身更长，仍用全称
+        let fans = FanitoLocalization.string("Fans"), fansShort = FanitoLocalization.string("Fans (axis label)")
+        fansLabel.stringValue = fansShort.count < fans.count ? fansShort : fans
         title.sizeToFit()
         peakLabel.sizeToFit()
         fansLabel.sizeToFit()
