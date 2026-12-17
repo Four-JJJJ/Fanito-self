@@ -104,15 +104,7 @@ final class FanSettings: SettingsPage {
         ) { [weak self] in self?.fanController.launchBehavior = $0 }
         return FanitoFormSection(
             title: FanitoLocalization.string("Hand back to macOS"),
-            rows: [
-                FanitoSideRow(duration,
-                              detail: FanitoLocalization.string("When time is up, fans go back to macOS control"),
-                              control: durationPicker),
-                FanitoSideRow(launch, control: launchPicker)
-            ],
-            footer: FanitoLocalization.string(
-                "When Fanito quits, the Mac sleeps or a write fails, fans go back to macOS immediately."
-            )
+            rows: [FanitoSideRow(duration, control: durationPicker), FanitoSideRow(launch, control: launchPicker)]
         )
     }
 

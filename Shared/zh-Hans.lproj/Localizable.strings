@@ -51,7 +51,7 @@
 "System follows the macOS appearance, currently %@." = "跟随 macOS 外观，当前为%@模式。";
 "Light mode follows the same palette with inverted surfaces." = "浅色模式沿用相同配色，并反转界面明暗。";
 "Sampling interval" = "采样间隔";
-"Shorter intervals give smoother graphs and use slightly more CPU." = "更短的间隔可让图表更平滑，但会略微增加 CPU 占用。";
+"Shorter intervals give smoother graphs and use slightly more CPU." = "间隔越短，图表越流畅，CPU 占用也会略高。";
 "Launch at login" = "登录时启动";
 "Start Fanito when you log in" = "登录 macOS 时启动 Fanito";
 "Threshold alerts" = "阈值提醒";
@@ -352,9 +352,7 @@
 "This only takes a moment." = "稍等片刻。";
 "Turn on Fanito under Login Items in System Settings, then come back." = "请在系统设置的“登录项”里打开 Fanito，再回到这里。";
 "When Fanito launches" = "启动 Fanito 时";
-"When Fanito quits, the Mac sleeps or a write fails, fans go back to macOS immediately." = "退出 Fanito、睡眠或写入失败时，风扇会立即交还 macOS。";
-"When time is up, fans go back to macOS control" = "到时风扇交还 macOS 自己调节";
-"Drag a control point to adjust it. Select one and use the arrow keys to fine-tune. 0% is the fan's minimum speed." = "拖动控制点调整，选中后可以用方向键微调。0% 是风扇的最低转速。";
+"0% is the fan's minimum speed." = "0% 对应风扇的最低转速。";
 "%@ %@ (%@ %d)" = "%@%@（%@ %d）";
 "%@ The fans were handed back to macOS." = "%@ 风扇已交还 macOS。";
 "Can't open the Mac's fan controller (%@)" = "无法打开这台 Mac 的风扇控制器（%@）";
@@ -423,7 +421,6 @@
 "Install the new version" = "安装新版本";
 "Fan speed" = "转速";
 "Show" = "显示内容";
-"The fan icon spins with the real fan speed and stays still when the fans stop." = "风扇图标按实际转速转动，风扇停转时也停下。";
 
 "Control service" = "控制服务";
 "Data refresh" = "数据刷新";
@@ -433,14 +430,11 @@
 "More" = "更多";
 "Notifications" = "通知";
 "Now %@" = "现在 %@";
-"Same order as the panel. Drag blocks in the panel to rearrange them." = "排列和面板一致，在面板里拖动区块可以换位置。";
+"Same order as the panel. Drag blocks in the panel to rearrange them." = "顺序与面板一致，在面板里拖动区块即可调整。";
 "Showing %d of %d" = "显示 %d / %d 个";
 "Startup" = "启动";
-"The red area is the CPU temperature alert." = "红色区域是 CPU 温度提醒阈值。";
-"Turn on the notification banner above for these thresholds to take effect." = "打开上面的通知横幅后，这些阈值才会生效。";
 "With several fans" = "多个风扇时显示";
-"Uses a system notification when a reading stays at or above its threshold below for 30 seconds" = "指标持续 30 秒达到或超过下面的阈值时，用系统通知提醒你";
-"Fan curves whose temperature source includes the CPU also mark the CPU temperature threshold." = "温度来源包含 CPU 的风扇曲线上，也会标出 CPU 温度阈值。";
+"Notifies you when a reading stays at or above its threshold for 30 seconds" = "读数持续 30 秒达到阈值时，发送系统通知";
 
 "The fans couldn't be handed back to macOS" = "风扇没能交还 macOS";
 "%@ After Fanito quits, the fan control service tries once more." = "%@ Fanito 退出后，风扇控制服务会再交还一次。";
@@ -451,10 +445,8 @@
 "Fan %d stayed in manual mode after being handed back to macOS (%@)" = "风扇 %d 交还 macOS 后仍处于手动模式（%@）";
 "The fan controller didn't let macOS take the fans back (%@)" = "风扇控制器没让 macOS 接回风扇（%@）";
 "Notifications are turned off in System Settings" = "系统设置里已关闭 Fanito 的通知";
-"Fanito alerts can't appear until you allow them there." = "在那里允许通知后，Fanito 的告警才会弹出。";
 "Open Notification Settings" = "打开通知设置";
 "Login item needs your approval" = "登录项需要你批准";
-"Allow Fanito in System Settings to launch it at login." = "请在系统设置里允许 Fanito，登录时才会自动启动。";
 "Open Login Items" = "打开登录项";
 
 "Move Fanito to Applications first" = "请先把 Fanito 移到「应用程序」";

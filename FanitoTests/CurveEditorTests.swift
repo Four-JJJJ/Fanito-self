@@ -75,9 +75,8 @@ final class CurveEditorTests: XCTestCase {
         enter("105")
         XCTAssertEqual(controller.curve(for: .fallback).points.first?.celsius, 41)
         XCTAssertEqual(input.stringValue, "106")
-        let stepper = try XCTUnwrap(input.superview?.subviews.compactMap { $0 as? NSStepper }.first)
-        stepper.integerValue = 1
-        XCTAssertTrue(stepper.sendAction(stepper.action, to: stepper.target))
+        let stepper = try XCTUnwrap(input.superview?.subviews.compactMap { $0 as? FanitoStepper }.first)
+        XCTAssertTrue(stepper.accessibilityPerformIncrement())
         XCTAssertEqual(controller.curve(for: .fallback).points.first?.celsius, 42)
         XCTAssertEqual(input.stringValue, "108")
         enter(String(Int.max))
@@ -131,5 +130,32 @@ final class CurveEditorTests: XCTestCase {
         XCTAssertEqual(controller.curve(for: .fallback), original)
         handle.mouseUp(with: try event(.leftMouseUp, offset: 91))
         XCTAssertEqual(controller.curve(for: .fallback).points.first?.percent, 50)
+    }
+
+    func testStepperTopHalfStepsUpAndBottomHalfStepsDown() throws {
+        let stepper = FanitoStepper(size: NSSize(width: 28, height: 36))
+        window.contentView?.addSubview(stepper)
+        var steps: [Int] = []
+        stepper.onStep = { steps.append($0) }
+        func click(y: CGFloat) throws {
+            let location = stepper.convert(NSPoint(x: stepper.bounds.midX, y: y), to: nil)
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+            }
+            // 先排好松开事件，按下后的跟踪循环会立刻取到它
+            window.postEvent(try event(.leftMouseUp), atStart: false)
+            stepper.mouseDown(with: try event(.leftMouseDown))
+        }
+        // 视图是翻转坐标，y 小的是上半圆
+        try click(y: 4)
+        try click(y: 32)
+        XCTAssertEqual(steps, [1, -1])
+
+        stepper.isEnabled = false
+        XCTAssertFalse(stepper.accessibilityPerformIncrement())
+        XCTAssertEqual(steps, [1, -1])
     }
 }

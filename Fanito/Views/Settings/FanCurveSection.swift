@@ -11,7 +11,7 @@ final class FanCurveSection {
     private var inspectedCurve: FanCurveProfile?
     private var inspectedPointID: UUID?
     private let canvas: FanCurveCanvas
-    private let sourceRow = NSView(frame: NSRect(x: 0, y: 0, width: 572, height: 22))
+    private let sourceRow = NSView(frame: NSRect(x: 0, y: 0, width: 572, height: 24))
     private let reading = SettingsLabel("", size: 11, color: FanitoSettingsTheme.secondaryText)
     private let pointTitle = SettingsLabel("", weight: .semibold)
     private let rpm = SettingsLabel("", size: 11, color: FanitoSettingsTheme.secondaryText)
@@ -67,13 +67,9 @@ final class FanCurveSection {
             inspector.addSubview(button)
         }
 
-        var help = FanitoLocalization.string(
-            "Drag a control point to adjust it. Select one and use the arrow keys to fine-tune. 0% is the fan's minimum speed."
+        section = FanitoFormSection(
+            rows: [chart, inspector, sourceRow], footer: FanitoLocalization.string("0% is the fan's minimum speed.")
         )
-        if let alertCelsius, alertCelsius < FanCurveProfile.maximumCelsius {
-            help += " " + FanitoLocalization.string("The red area is the CPU temperature alert.")
-        }
-        section = FanitoFormSection(rows: [chart, inspector, sourceRow], footer: help)
         updateSources(sources)
 
         canvas.onSelect = { [weak self] id in
@@ -137,9 +133,10 @@ final class FanCurveSection {
             pointTitle.stringValue = title
             pointTitle.sizeToFit()
             pointTitle.frame.origin.y = (28 - pointTitle.frame.height) / 2
-            temperature.setFrameOrigin(NSPoint(x: pointTitle.frame.maxX + 14, y: 3))
-            speed.setFrameOrigin(NSPoint(x: temperature.frame.maxX + 14, y: 3))
-            rpm.frame = NSRect(x: speed.frame.maxX + 14, y: 6, width: 494 - speed.frame.maxX, height: 16)
+            // 每组之间留 18pt，步进器的小圆底不和下一组的文字挤在一起
+            temperature.setFrameOrigin(NSPoint(x: pointTitle.frame.maxX + 18, y: 3))
+            speed.setFrameOrigin(NSPoint(x: temperature.frame.maxX + 18, y: 3))
+            rpm.frame = NSRect(x: speed.frame.maxX + 18, y: 6, width: 490 - speed.frame.maxX, height: 16)
         }
         let range = FanCurveEditing.celsiusRange(in: points, at: index)
         temperature.update(point.id, value: Int(point.celsius.rounded()), range: Int(range.lowerBound)...Int(range.upperBound))
@@ -213,7 +210,7 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
     var onCommit: ((UUID, Double) -> Void)?
     private let temperatureUnit: TemperatureUnit?
     private let input = NSTextField()
-    private let stepper = FanPointStepper()
+    private let stepper = FanitoStepper()
     private var id: UUID?
     private var value = 0
     private var range = 0...100
@@ -227,7 +224,7 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
         let label = SettingsLabel(title, size: 12, color: FanitoSettingsTheme.secondaryText)
         let suffix = SettingsLabel(unit, size: 12, color: FanitoSettingsTheme.secondaryText)
         fill = NSRect(x: label.frame.width + 6, y: 0, width: 37 + suffix.frame.width, height: 22)
-        super.init(frame: NSRect(x: 0, y: 0, width: fill.maxX + 18, height: 22))
+        super.init(frame: NSRect(x: 0, y: 0, width: fill.maxX + 3 + 22, height: 22))
         label.frame.origin.y = (22 - label.frame.height) / 2
         addSubview(label)
         input.isBezeled = false
@@ -241,18 +238,9 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
         addSubview(input)
         suffix.setFrameOrigin(NSPoint(x: fill.minX + 31, y: (22 - suffix.frame.height) / 2))
         addSubview(suffix)
-        stepper.controlSize = .mini
-        stepper.sizeToFit()
-        stepper.addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: stepper
-        ))
-        stepper.setFrameOrigin(NSPoint(x: fill.maxX + 4, y: (22 - stepper.frame.height) / 2))
-        stepper.minValue = -1
-        stepper.maxValue = 1
-        stepper.integerValue = 0
-        stepper.valueWraps = false
-        stepper.target = self
-        stepper.action = #selector(step)
+        // 小圆底离输入框 4pt，看起来是同一个控件
+        stepper.setFrameOrigin(NSPoint(x: fill.maxX + 3, y: (22 - stepper.frame.height) / 2))
+        stepper.onStep = { [weak self] in self?.commit(delta: $0) }
         stepper.setAccessibilityLabel(accessibleTitle)
         addSubview(stepper)
     }
@@ -279,12 +267,6 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
 
     func controlTextDidEndEditing(_ obj: Notification) { commit(delta: 0) }
 
-    @objc private func step() {
-        let delta = stepper.integerValue
-        stepper.integerValue = 0
-        commit(delta: delta)
-    }
-
     private func commit(delta: Int) {
         guard let id else { return }
         let editor = input.currentEditor()
@@ -297,20 +279,5 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
         input.stringValue = text
         editor?.string = text
         if next != value { onCommit?(id, Double(next)) }
-    }
-}
-
-private final class FanPointStepper: NSStepper {
-    private var hovered = false
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        if hovered {
-            FanitoSettingsTheme.primaryText.opacity(0.08).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
-        }
-        super.draw(dirtyRect)
     }
 }

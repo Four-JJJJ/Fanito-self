@@ -89,7 +89,8 @@ class SettingsSectionView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 0))
         if let title {
             let header = SettingsLabel(title, size: 12, weight: .semibold, color: FanitoSettingsTheme.secondaryText)
-            header.frame.origin.x = 4 - header.alignmentRectInsets.left
+            // 卡片外的标题和说明都和卡片里的文字左对齐
+            header.frame.origin.x = 14 - header.alignmentRectInsets.left
             addSubview(header)
             card.frame.origin.y = header.frame.maxY + 8
         }
@@ -101,9 +102,9 @@ class SettingsSectionView: NSView {
     func setFooter(_ text: String?, color: NSColor = FanitoSettingsTheme.secondaryText) {
         if note?.stringValue != text {
             let old = note
-            note = text.map { SettingsLabel($0, size: 12, color: color, width: 592) }
+            note = text.map { SettingsLabel($0, size: 12, color: color, width: 572) }
             if let note {
-                note.frame.origin = NSPoint(x: 4 - note.alignmentRectInsets.left, y: card.frame.maxY + 8)
+                note.frame.origin = NSPoint(x: 14 - note.alignmentRectInsets.left, y: card.frame.maxY + 8)
                 addSubview(note)
             }
             if window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -190,8 +191,8 @@ final class FanitoSideRow: NSView {
             note.frame.origin = NSPoint(x: -note.alignmentRectInsets.left, y: label.frame.maxY + 2)
             addSubview(note)
         }
-        // 系统开关自带透明边距，和菜单按钮按可见右边缘对齐。
-        let inset: CGFloat = control is FanitoSwitch ? 5 : (control is FanitoMenuPicker ? 4 : 0)
+        // 系统开关自带透明边距，下拉的小圆底离胶囊右缘 2pt，都按可见右边缘对齐。
+        let inset: CGFloat = control is FanitoSwitch ? 5 : (control is FanitoMenuPicker ? 2 : 0)
         control.frame.origin = NSPoint(x: bounds.width - control.frame.width + inset, y: (bounds.height - control.frame.height) / 2)
         control.setAccessibilityLabel(title)
         addSubview(control)
@@ -245,13 +246,15 @@ class SettingsButton: FanitoButton {
     private let cornerRadius: CGFloat
     private let hoverOpacity: Double
     private let flatStyle: FlatStyle?
+    private let isMenu: Bool
     private lazy var face = NSHostingView(rootView: label)
 
     init(_ title: String, font: NSFont, size: NSSize, cornerRadius: CGFloat = 4, hoverOpacity: Double = 0.06,
-         flatStyle: FlatStyle? = nil) {
+         flatStyle: FlatStyle? = nil, isMenu: Bool = false) {
         self.cornerRadius = cornerRadius
         self.hoverOpacity = hoverOpacity
         self.flatStyle = flatStyle
+        self.isMenu = isMenu
         super.init(frame: NSRect(origin: .zero, size: size))
         self.title = title
         self.font = font
@@ -280,7 +283,7 @@ class SettingsButton: FanitoButton {
     }
 
     private var label: SettingsButtonLabel {
-        SettingsButtonLabel(flat: flatStyle, title: title, font: font!,
+        SettingsButtonLabel(flat: flatStyle, menu: isMenu, title: title, font: font!,
                             cornerRadius: cornerRadius, hoverOpacity: hoverOpacity, enabled: isEnabled,
                             hovered: hovered && isEnabled, pressed: isHighlighted && isEnabled,
                             focused: window?.firstResponder === self && isEnabled)
@@ -291,24 +294,12 @@ class SettingsButton: FanitoButton {
         NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
 
-    func drawLabel(color: NSColor, symbol: String?, trailing: Bool, symbolSize: CGFloat = 9, offset: CGFloat = 0) {
+    func drawLabel(color: NSColor, offset: CGFloat = 0) {
         guard let font else { return }
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         let textSize = (title as NSString).size(withAttributes: attributes)
-        let icon = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
-            .withSymbolConfiguration(.init(pointSize: symbolSize, weight: .semibold))?
-            .withSymbolConfiguration(.init(hierarchicalColor: trailing ? FanitoSettingsTheme.secondaryText : color))
-        let iconSize = icon?.size ?? .zero
-        let spacing: CGFloat = (icon == nil || title.isEmpty) ? 0 : 4
-        let start = (bounds.width - textSize.width - spacing - iconSize.width) / 2
-        let y = bounds.midY + offset
-        let labelX = start + (trailing ? 0 : iconSize.width + spacing)
-        (title as NSString).draw(at: NSPoint(x: labelX, y: y - textSize.height / 2), withAttributes: attributes)
-        if let icon {
-            let iconX = start + (trailing ? textSize.width + spacing : 0)
-            let rect = NSRect(x: iconX, y: y - iconSize.height / 2, width: iconSize.width, height: iconSize.height)
-            icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        }
+        let origin = NSPoint(x: (bounds.width - textSize.width) / 2, y: bounds.midY + offset - textSize.height / 2)
+        (title as NSString).draw(at: origin, withAttributes: attributes)
     }
 }
 
@@ -329,6 +320,7 @@ final class FanitoFlatButton: SettingsButton {
 private struct SettingsButtonLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let flat: SettingsButton.FlatStyle?
+    let menu: Bool
     let title: String
     let font: NSFont
     let cornerRadius: CGFloat
@@ -337,21 +329,35 @@ private struct SettingsButtonLabel: View {
 
     var body: some View {
         let theme = FanitoSettingsTheme.self
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: menu ? .circular : .continuous)
+        let highlight = shape.fill(Color(nsColor: theme.primaryText).opacity(pressed ? 0.12 : hovered ? hoverOpacity : 0))
         ZStack {
-            if let flat {
-                let bg = flat.prominent ? theme.controlProminent : theme.controlFill
-                let ink = flat.destructive ? theme.error : theme.primaryText
-                shape.fill(Color(nsColor: enabled ? bg : theme.disabledSurface))
-                HStack(spacing: 4) {
-                    if let symbol = flat.symbol {
-                        Image(systemName: symbol).font(.system(size: flat.compact ? 11 : 13, weight: .semibold))
-                    }
-                    if !title.isEmpty { Text(verbatim: title).font(Font(font)).lineLimit(1) }
+            if menu {
+                // 下拉：悬停时整块垫上胶囊底，平时只在箭头后面垫小圆底
+                highlight
+                HStack(spacing: 0) {
+                    Text(verbatim: title).font(Font(font)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    FanitoChevronBadge(badgeOpacity: hovered || pressed ? 0 : FanitoChevronBadge.restingOpacity)
                 }
-                .foregroundStyle(Color(nsColor: enabled ? ink : theme.disabledText))
+                .padding(.leading, 10)
+                .padding(.trailing, 2)
+                .foregroundStyle(Color(nsColor: enabled ? theme.primaryText : theme.disabledText))
+            } else {
+                if let flat {
+                    let bg = flat.prominent ? theme.controlProminent : theme.controlFill
+                    let ink = flat.destructive ? theme.error : theme.primaryText
+                    shape.fill(Color(nsColor: enabled ? bg : theme.disabledSurface))
+                    HStack(spacing: 4) {
+                        if let symbol = flat.symbol {
+                            Image(systemName: symbol).font(.system(size: flat.compact ? 11 : 13, weight: .semibold))
+                        }
+                        if !title.isEmpty { Text(verbatim: title).font(Font(font)).lineLimit(1) }
+                    }
+                    .foregroundStyle(Color(nsColor: enabled ? ink : theme.disabledText))
+                }
+                highlight
             }
-            shape.fill(Color(nsColor: theme.primaryText).opacity(pressed ? 0.12 : hovered ? hoverOpacity : 0))
             shape.strokeBorder(focused ? Color(nsColor: theme.focus) : .clear, lineWidth: 2)
         }
         .offset(y: flat != nil && pressed && !reduceMotion ? 1 : 0)
@@ -371,8 +377,8 @@ final class FanitoMenuPicker: SettingsButton {
         choose = { action(options[$0].0) }
         let current = options.first { $0.0 == selection }?.1 ?? ""
         let font = NSFont.fanito(ofSize: 13, weight: .regular)
-        let width = ceil((current as NSString).size(withAttributes: [.font: font]).width) + 20
-        super.init(current, font: font, size: NSSize(width: width, height: 22))
+        super.init(current, font: font, size: NSSize(width: Self.width(of: current, font: font), height: 24),
+                   cornerRadius: 12, isMenu: true)
         setAccessibilityLabel(title)
         setAccessibilityValue(current)
         setAccessibilityRole(.popUpButton)
@@ -385,11 +391,17 @@ final class FanitoMenuPicker: SettingsButton {
         onPress = { [weak self] in
             guard let self else { return }
             let selected = choices.items.first { $0.tag == self.selectedIndex }
-            choices.popUp(positioning: selected, at: NSPoint(x: -14, y: bounds.midY), in: self)
+            // 菜单里选中项的文字和按钮上的文字对齐（文字左边距 10，菜单项文字缩进约 17.5）
+            choices.popUp(positioning: selected, at: NSPoint(x: -7.5, y: bounds.midY), in: self)
         }
     }
 
     required init?(coder: NSCoder) { nil }
+
+    /// 左边距 10 + 文字 + 间距 12 + 小圆底 20 + 右边距 2
+    private static func width(of title: String, font: NSFont) -> CGFloat {
+        ceil((title as NSString).size(withAttributes: [.font: font]).width) + 44
+    }
 
     @objc private func selectItem(_ item: NSMenuItem) {
         guard item.tag != selectedIndex else { return }
@@ -404,13 +416,159 @@ final class FanitoMenuPicker: SettingsButton {
         for option in choices.items { option.state = option.tag == next ? .on : .off }
         title = choices.item(withTag: next)?.title ?? ""
         setAccessibilityValue(title)
-        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 20
+        let width = Self.width(of: title, font: font)
         frame = NSRect(x: frame.maxX - width, y: frame.minY, width: width, height: frame.height)
+        // 宽度不变时 frame 不会触发重排，文字由外观层绘制，要主动刷新
+        needsLayout = true
+    }
+}
+
+/// 下拉和步进器共用的上下箭头：20pt 小圆底，箭头 10.5pt 半粗。
+struct FanitoChevronBadge: View {
+    static let restingOpacity = 0.08
+    var badgeOpacity: Double
+    /// 步进器悬停时压暗另一半箭头，亮着的那一半就是要按的方向：1 压暗上箭头，-1 压暗下箭头
+    var dimmedHalf = 0
+
+    var body: some View {
+        let chevrons = Image(systemName: "chevron.up.chevron.down").font(.system(size: 10.5, weight: .semibold))
+        ZStack {
+            Circle().fill(Color(nsColor: FanitoSettingsTheme.primaryText).opacity(badgeOpacity))
+            if dimmedHalf == 0 {
+                chevrons
+            } else {
+                chevrons.mask(Self.half(top: dimmedHalf != 1))
+                chevrons.foregroundStyle(Color(nsColor: FanitoSettingsTheme.secondaryText))
+                    .mask(Self.half(top: dimmedHalf == 1))
+            }
+        }
+        .frame(width: 20, height: 20)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        drawBackground(.clear, radius: 4)
-        let ink = isEnabled ? FanitoSettingsTheme.primaryText : FanitoSettingsTheme.disabledText
-        drawLabel(color: ink, symbol: "chevron.up.chevron.down", trailing: true)
+    private static func half(top: Bool) -> some View {
+        VStack(spacing: 0) {
+            top ? Color.black : Color.clear
+            top ? Color.clear : Color.black
+        }
+    }
+}
+
+/// 步进器：和下拉同款的小圆底箭头，上半圆加一档、下半圆减一档，按住连续步进。
+final class FanitoStepper: NSView {
+    var onStep: ((Int) -> Void)?
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            setAccessibilityEnabled(isEnabled)
+            window?.invalidateCursorRects(for: self)
+            updateFace()
+        }
+    }
+    private var hoveredStep = 0
+    private var pressedStep = 0
+    private lazy var face = NSHostingView(rootView: FanitoStepperFace(enabled: true, hoveredStep: 0, pressedStep: 0))
+    override var isFlipped: Bool { true }
+
+    /// 点击区域可以比 20pt 的圆底大，圆底始终居中
+    init(size: NSSize = NSSize(width: 22, height: 22)) {
+        super.init(frame: NSRect(origin: .zero, size: size))
+        face.sizingOptions = []
+        face.frame = bounds
+        face.autoresizingMask = [.width, .height]
+        face.setAccessibilityElement(false)
+        addSubview(face)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.incrementor)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self
+        ))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func accessibilityPerformIncrement() -> Bool { step(1) }
+    override func accessibilityPerformDecrement() -> Bool { step(-1) }
+
+    private func step(_ direction: Int) -> Bool {
+        guard isEnabled else { return false }
+        onStep?(direction)
+        return true
+    }
+
+    private func stepDirection(at point: NSPoint) -> Int { point.y < bounds.midY ? 1 : -1 }
+
+    override func mouseEntered(with event: NSEvent) { hover(event) }
+    override func mouseMoved(with event: NSEvent) { hover(event) }
+    override func mouseExited(with event: NSEvent) {
+        hoveredStep = 0
+        updateFace()
+    }
+
+    private func hover(_ event: NSEvent) {
+        let next = stepDirection(at: convert(event.locationInWindow, from: nil))
+        guard next != hoveredStep else { return }
+        hoveredStep = next
+        updateFace()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        let direction = stepDirection(at: convert(event.locationInWindow, from: nil))
+        hoveredStep = direction
+        pressedStep = direction
+        updateFace()
+        onStep?(direction)
+        NSEvent.startPeriodicEvents(afterDelay: 0.4, withPeriod: 0.08)
+        defer {
+            NSEvent.stopPeriodicEvents()
+            pressedStep = 0
+            updateFace()
+        }
+        while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged, .periodic]) {
+            switch next.type {
+            case .leftMouseUp:
+                return
+            case .leftMouseDragged:
+                // 拖出这一半就暂停连续步进，拖回来接着走
+                let point = convert(next.locationInWindow, from: nil)
+                let inside = bounds.contains(point)
+                hoveredStep = inside ? stepDirection(at: point) : 0
+                pressedStep = inside && hoveredStep == direction ? direction : 0
+                updateFace()
+            case .periodic:
+                if pressedStep != 0, isEnabled { onStep?(direction) }
+            default:
+                break
+            }
+        }
+    }
+
+    private func updateFace() {
+        face.rootView = FanitoStepperFace(enabled: isEnabled, hoveredStep: isEnabled ? hoveredStep : 0, pressedStep: pressedStep)
+    }
+}
+
+private struct FanitoStepperFace: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let enabled: Bool
+    let hoveredStep, pressedStep: Int
+
+    var body: some View {
+        let theme = FanitoSettingsTheme.self
+        let opacity = !enabled ? 0.04 : pressedStep != 0 ? 0.2 : hoveredStep != 0 ? 0.14 : FanitoChevronBadge.restingOpacity
+        FanitoChevronBadge(badgeOpacity: opacity, dimmedHalf: -hoveredStep)
+            .foregroundStyle(Color(nsColor: enabled ? theme.primaryText : theme.disabledText).opacity(enabled ? 1 : 0.5))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hoveredStep)
+            .animation(reduceMotion ? nil : FanitoMotion.press, value: pressedStep)
+            .accessibilityHidden(true)
     }
 }

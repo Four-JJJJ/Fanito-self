@@ -117,8 +117,7 @@ final class DisplaySettings: SettingsPage {
             return tile
         }
         let menu = FanitoFormSection(
-            title: FanitoLocalization.string("Menu bar"), rows: [preview, FanitoSideRow(show, control: picker), fanRow, styles],
-            footer: FanitoLocalization.string("The fan icon spins with the real fan speed and stays still when the fans stop.")
+            title: FanitoLocalization.string("Menu bar"), rows: [preview, FanitoSideRow(show, control: picker), fanRow, styles]
         )
         menuSection = menu
         if settings.shown != .fanSpeed {
@@ -282,8 +281,7 @@ private final class DisplayStyleButton: SettingsButton {
         card.stroke()
         primary.opacity(0.05).setFill()
         NSBezierPath(roundedRect: NSRect(x: 8, y: 10, width: bounds.width - 16, height: 26), xRadius: 6, yRadius: 6).fill()
-        drawLabel(color: selected ? primary : FanitoSettingsTheme.secondaryText,
-                  symbol: nil, trailing: false, offset: 18)
+        drawLabel(color: selected ? primary : FanitoSettingsTheme.secondaryText, offset: 18)
     }
 }
 
@@ -316,7 +314,7 @@ final class SettingsGrid: SettingsSectionView {
         guard let label = countLabel else { return }
         label.stringValue = count
         label.sizeToFit()
-        label.setFrameOrigin(NSPoint(x: 596 - label.frame.width + label.alignmentRectInsets.right, y: 0))
+        label.setFrameOrigin(NSPoint(x: 586 - label.frame.width + label.alignmentRectInsets.right, y: 0))
     }
 
     private final class GridCard: SettingsCard {

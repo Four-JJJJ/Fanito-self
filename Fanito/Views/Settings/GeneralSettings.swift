@@ -70,7 +70,6 @@ final class GeneralSettings: SettingsPage {
         if approval {
             startupRows.append(FanitoSideRow(
                 FanitoLocalization.string("Login item needs your approval"),
-                detail: FanitoLocalization.string("Allow Fanito in System Settings to launch it at login."),
                 control: FanitoFlatButton(FanitoLocalization.string("Open Login Items")) {
                     SMAppService.openSystemSettingsLoginItems()
                 }

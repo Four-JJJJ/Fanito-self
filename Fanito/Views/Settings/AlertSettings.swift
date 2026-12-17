@@ -9,7 +9,6 @@ final class AlertSettings: SettingsPage {
     private struct LayoutState: Equatable {
         let enabled: Bool
         let denied: Bool
-        let footnote: String?
         let error: String?
     }
     private var layoutState: LayoutState?
@@ -73,24 +72,13 @@ final class AlertSettings: SettingsPage {
         temperature.update(now: snapshot.power.cpuTemperatureCelsius, enabled: enabled, temperatureUnit: .current)
         disk.update(now: snapshot.volumes.first { $0.mountPath == "/" }?.usedPercent, enabled: enabled)
 
-        let footnote: String?
-        if !enabled {
-            footnote = FanitoLocalization.string("Turn on the notification banner above for these thresholds to take effect.")
-        } else if temperature.threshold < FanCurveProfile.maximumCelsius {
-            footnote = FanitoLocalization.string(
-                "Fan curves whose temperature source includes the CPU also mark the CPU temperature threshold."
-            )
-        } else {
-            footnote = nil
-        }
-        let state = LayoutState(enabled: enabled, denied: systemDenied, footnote: footnote, error: notificationError)
+        let state = LayoutState(enabled: enabled, denied: systemDenied, error: notificationError)
         guard state != layoutState else { return }
         let deniedChanged = layoutState?.denied != systemDenied
         layoutState = state
         let error = notificationError.map { FanitoLocalization.string($0) }
         if !deniedChanged, let notifications, let thresholds {
             notifications.setFooter(error, color: FanitoSettingsTheme.error)
-            thresholds.setFooter(footnote)
             updateLayout {
                 thresholds.card.alphaValue = enabled ? 1 : 0.45
             }
@@ -100,7 +88,6 @@ final class AlertSettings: SettingsPage {
         if systemDenied {
             rows.append(FanitoSideRow(
                 FanitoLocalization.string("Notifications are turned off in System Settings"),
-                detail: FanitoLocalization.string("Fanito alerts can't appear until you allow them there."),
                 control: FanitoFlatButton(FanitoLocalization.string("Open Notification Settings")) {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                         NSWorkspace.shared.open(url)
@@ -114,7 +101,7 @@ final class AlertSettings: SettingsPage {
                 FanitoSideRow(
                     FanitoLocalization.string("Notification banner"),
                     detail: FanitoLocalization.string(
-                        "Uses a system notification when a reading stays at or above its threshold below for 30 seconds"
+                        "Notifies you when a reading stays at or above its threshold for 30 seconds"
                     ),
                     control: banner
                 ),
@@ -126,7 +113,7 @@ final class AlertSettings: SettingsPage {
         )
         let thresholds = SettingsGrid(
             title: FanitoLocalization.string("Thresholds"), cells: [cpu, memory, temperature, disk],
-            footer: footnote, enabled: enabled
+            footer: nil, enabled: enabled
         )
         self.notifications = notifications
         self.thresholds = thresholds
@@ -164,8 +151,12 @@ private final class ThresholdCell: NSView {
     private let initial: Double
     private let reading = SettingsLabel("", size: 11, color: FanitoSettingsTheme.secondaryText)
     private let value = NumericLabel(font: .fanitoDigits(ofSize: 24, weight: .semibold), color: FanitoSettingsTheme.primaryText)
-    private let stepper = ThresholdStepper()
-    var threshold: Double { temperatureUnit?.celsius(from: stepper.doubleValue) ?? stepper.doubleValue }
+    private let stepper = FanitoStepper(size: NSSize(width: 28, height: 36))
+    /// 当前显示单位下的阈值、上下限和每档步长
+    private var displayed = 0.0
+    private var limits = AlertMonitor.thresholdRange
+    private var increment = 5.0
+    var threshold: Double { temperatureUnit?.celsius(from: displayed) ?? displayed }
 
     init(_ title: String, key: String, initial: Double, hint: String? = nil) {
         self.key = key
@@ -180,46 +171,41 @@ private final class ThresholdCell: NSView {
         addSubview(reading)
         addSubview(value)
 
-        stepper.minValue = AlertMonitor.thresholdRange.lowerBound
-        stepper.maxValue = AlertMonitor.thresholdRange.upperBound
-        stepper.increment = 5
-        stepper.valueWraps = false
-        stepper.target = self
-        stepper.action = #selector(changeThreshold)
+        stepper.onStep = { [weak self] in self?.step($0) }
         stepper.setAccessibilityLabel(name.stringValue)
-        stepper.sizeToFit()
-        stepper.setFrameOrigin(NSPoint(x: 286 - stepper.frame.width, y: bounds.midY - stepper.frame.height / 2))
-        stepper.addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: stepper
-        ))
+        // 小圆底右缘对齐格子的内容边线，数字和它隔 10pt
+        stepper.setFrameOrigin(NSPoint(x: 286 - 10 - stepper.frame.width / 2, y: bounds.midY - stepper.frame.height / 2))
         addSubview(stepper)
-        value.frame = NSRect(x: stepper.frame.minX - 104, y: 14, width: 94, height: 32)
+        value.frame = NSRect(x: stepper.frame.midX - 10 - 8 - 94, y: 14, width: 94, height: 32)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    @objc private func changeThreshold() {
+    private func step(_ direction: Int) {
+        let next = min(max(displayed + Double(direction) * increment, limits.lowerBound), limits.upperBound)
+        guard next != displayed else { return }
+        displayed = next
         UserDefaults.standard.set(threshold, forKey: key)
     }
 
     func update(now: Double?, enabled: Bool, temperatureUnit: TemperatureUnit? = nil) {
         if let temperatureUnit, self.temperatureUnit != temperatureUnit {
             self.temperatureUnit = temperatureUnit
-            stepper.minValue = temperatureUnit.display(AlertMonitor.thresholdRange.lowerBound)
-            stepper.maxValue = temperatureUnit.display(AlertMonitor.thresholdRange.upperBound)
+            limits = temperatureUnit.display(AlertMonitor.thresholdRange.lowerBound)...temperatureUnit.display(
+                AlertMonitor.thresholdRange.upperBound
+            )
             // 保持每档 5°C 的实际温差。
-            stepper.increment = temperatureUnit.display(5) - temperatureUnit.display(0)
+            increment = temperatureUnit.display(5) - temperatureUnit.display(0)
         }
         let stored = UserDefaults.standard.double(forKey: key)
         let next = stored == 0 ? initial : stored
-        let displayed = temperatureUnit?.display(next) ?? next
-        if stepper.doubleValue != displayed { stepper.doubleValue = displayed }
+        displayed = min(max(temperatureUnit?.display(next) ?? next, limits.lowerBound), limits.upperBound)
         stepper.isEnabled = enabled
         let unit = temperatureUnit?.symbol ?? "%"
-        let text = "\(Int(stepper.doubleValue.rounded()))\(unit)"
+        let text = "\(Int(displayed.rounded()))\(unit)"
         if value.stringValue != text {
             value.setNumericText(text, fit: false)
-            stepper.setAccessibilityValueDescription(text)
+            stepper.setAccessibilityValue(text)
         }
 
         // 89.8% 还没到 90% 的阈值，不能四舍五入。
@@ -228,21 +214,5 @@ private final class ThresholdCell: NSView {
         } ?? "—")
         let detail = hint.map { FanitoLocalization.string($0) + " · " + nowText } ?? nowText
         if reading.stringValue != detail { reading.stringValue = detail }
-    }
-}
-
-private final class ThresholdStepper: NSStepper {
-    private var hovered = false
-    override func resetCursorRects() {
-        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) {
-        if hovered && isEnabled {
-            FanitoSettingsTheme.primaryText.opacity(0.08).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-        }
-        super.draw(dirtyRect)
     }
 }
