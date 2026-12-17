@@ -335,6 +335,13 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.thermalRevision, 2, "超时后丢弃迟到的 99°C，只接受合并后的重试")
     }
 
+    func testGPUKeepsSamplingWhileThePanelIsClosed() async throws {
+        // 面板关着也要采 GPU 占用，否则重新打开时没有最近一分钟的历史，曲线只能从最右边慢慢长出来
+        start(ScriptedSampler([sample(0)]))
+        XCTAssertFalse(monitor.isPanelVisible)
+        XCTAssertTrue(monitor.samplingDemand.gpu)
+    }
+
     func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
         defaults.set(false, forKey: PreferenceKey.showTemperature)
         defaults.set(false, forKey: PreferenceKey.showGPU)

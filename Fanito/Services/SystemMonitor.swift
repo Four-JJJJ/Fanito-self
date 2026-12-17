@@ -173,8 +173,8 @@ final class SystemMonitor: ObservableObject {
         return SamplingDemand(
             cpu: visible(.cpu) || settings || alertsEnabled,
             memory: visible(.memory) || settings || alertsEnabled,
-            gpu: visible(.gpu),
-            // 面板关闭期间也要保留最近一分钟的真实速率。
+            // 面板关闭期间也要保留最近一分钟的真实历史；GPU 区块被隐藏时才不采。
+            gpu: visibleBlocks.contains(.gpu),
             network: true,
             disk: true,
             volume: visible(.storage) || settings || alertsEnabled,
