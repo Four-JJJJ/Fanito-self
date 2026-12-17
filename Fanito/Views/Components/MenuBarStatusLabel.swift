@@ -238,8 +238,9 @@ private struct MenuBarGraphRenderer {
                                      width: icon.size.width, height: icon.size.height))
             }
             let textX = graphicWidth > 0 ? graphicWidth + Self.graphTextSpacing : 0
+            let textY = bounds.midY - textSize.height / 2
             (text as NSString).draw(
-                at: NSPoint(x: textX, y: floor(bounds.midY - textSize.height / 2)),
+                at: NSPoint(x: textX, y: showsIcon ? textY : floor(textY)),
                 withAttributes: valueAttributes
             )
             return true
