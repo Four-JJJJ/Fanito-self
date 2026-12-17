@@ -52,7 +52,7 @@ nonisolated final class PeripheralReader {
     }
 
     func read(_ demand: SamplingDemand, at uptime: TimeInterval, refresh: Bool,
-              names: Set<String>, visible: Bool, reset: Bool) -> Results {
+              names: Set<String>, reset: Bool) -> Results {
         if reset {
             frequencyReader = nil
             frequencyUnavailable = false
@@ -65,7 +65,7 @@ nonisolated final class PeripheralReader {
             network: demand.network ? sampleNetwork(at: uptime) : NetworkUsage(),
             disk: demand.disk ? sampleDiskActivity(at: uptime) : DiskActivity(),
             power: demand.power ? samplePower() : nil,
-            frequency: visible && demand.cpu && probes == nil ? sampleCPUFrequency(names: names) : nil
+            frequency: demand.cpu && probes == nil ? sampleCPUFrequency(names: names) : nil
         )
     }
 
@@ -78,7 +78,7 @@ nonisolated final class PeripheralReader {
         let frequency: CPUFrequency?
     }
 
-    /// 只在面板或设置页显示实时数据时读；订阅失败后这次打开期间不再尝试
+    /// 跟 CPU 占用一起一直读，打开面板第一笔就有频率；订阅失败后到下次唤醒前不再尝试
     private func sampleCPUFrequency(names: Set<String>) -> CPUFrequency? {
         if frequencyReader == nil, !frequencyUnavailable {
             frequencyReader = CPUFrequencyReader(names: names)

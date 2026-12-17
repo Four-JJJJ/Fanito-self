@@ -10,8 +10,8 @@ final class HistorySparkline: NSView {
     private var hovered: Int?
     private var active = false
     private let slots = 30
-    /// GPU 折线固定画最近 60 个点并靠右对齐。按 60 秒窗口铺满时点数会在 60、61 间跳，格宽跟着变，滑动就会往回缩一下
-    private let gpuSlots = 60
+    /// GPU 折线固定画最近 60 秒该有的点数并靠右对齐。按窗口里实际点数铺满时点数会多一个少一个地跳，格宽跟着变，滑动就会往回缩一下
+    private var gpuSlots = 60
     var step: CGFloat {
         bounds.width / CGFloat(id == .gpu ? gpuSlots - 1 : slots)
     }
@@ -33,6 +33,7 @@ final class HistorySparkline: NSView {
 
     func update(monitor: SystemMonitor, cursor: CGPoint?, active: Bool, tip: ChartTooltipView) {
         let times = id == .gpu ? monitor.gpuHistoryDates : monitor.recentHistoryDates
+        if id == .gpu { gpuSlots = max(2, Int((60 / monitor.samplingInterval).rounded())) }
         let changed = dates.last != times.last || dates.count != min(id == .gpu ? gpuSlots : slots, times.count)
         if changed {
             switch id {

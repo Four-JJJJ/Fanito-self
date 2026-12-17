@@ -342,6 +342,13 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertTrue(monitor.samplingDemand.gpu)
     }
 
+    func testCPUAndMemoryKeepSamplingWhileThePanelIsClosed() async throws {
+        // 面板关着不采 CPU，打开后第一笔占用是关着这段时间的平均值
+        start(ScriptedSampler([sample(0)]))
+        XCTAssertFalse(monitor.isPanelVisible)
+        XCTAssertTrue(monitor.samplingDemand.cpu && monitor.samplingDemand.memory)
+    }
+
     func testClosedPanelSamplesAtTheChosenInterval() async throws {
         // 面板关着曾降到 2 秒一次，GPU 小图一分钟只攒 30 个点，打开时只有右半截
         let sampler = ScriptedSampler([sample(0)])
@@ -353,6 +360,8 @@ final class SystemMonitorTests: XCTestCase {
     func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
         defaults.set(false, forKey: PreferenceKey.showTemperature)
         defaults.set(false, forKey: PreferenceKey.showGPU)
+        defaults.set(false, forKey: PreferenceKey.showCPU)
+        defaults.set(false, forKey: PreferenceKey.showMemory)
         defaults.set(MenuBarValue.power.rawValue, forKey: PreferenceKey.menuBarValue)
         start(ScriptedSampler([sample(0)]))
         let idle = monitor.samplingDemand
@@ -796,15 +805,16 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.samplingInterval, 1)
     }
 
-    func testGPUSparklineKeepsItsStepWhenTheSixtySecondWindowGainsOrLosesAPoint() async throws {
-        // 采样间隔有抖动，60 秒窗口里时而 61 个点、时而 60 个点；格宽跟着变，滑动时整条线就会往回缩一下
-        let samples = ((0...61).map(Double.init) + [62.5]).map { seconds -> SystemSnapshot in
+    func testGPUSparklineFillsSixtySecondsWithAStableStep() async throws {
+        // 采样间隔有抖动，60 秒窗口里时而多一个点、时而少一个点；格宽跟着变，滑动时整条线就会往回缩一下。
+        // 点数曾写死 60 个，采样间隔不是 1 秒时曲线只占一部分宽度
+        let samples = ((0...12).map { Double($0 * 5) } + [66]).map { seconds -> SystemSnapshot in
             var snapshot = self.sample(seconds)
             snapshot.gpu.utilizationPercent = seconds
             return snapshot
         }
         start(ScriptedSampler(samples))
-        let sparkline = HistorySparkline(id: .gpu, frame: NSRect(x: 0, y: 0, width: 590, height: 40))
+        let sparkline = HistorySparkline(id: .gpu, frame: NSRect(x: 0, y: 0, width: 550, height: 40))
         let tip = ChartTooltipView(frame: .zero)
         var steps: [Int: CGFloat] = [:]
         for (index, snapshot) in samples.enumerated() {
@@ -813,7 +823,9 @@ final class SystemMonitorTests: XCTestCase {
             sparkline.update(monitor: monitor, cursor: nil, active: false, tip: tip)
             steps[monitor.gpuHistory.count] = sparkline.step
         }
-        XCTAssertEqual(steps[61], 10)
-        XCTAssertEqual(steps[60], 10)
+        XCTAssertEqual(monitor.samplingInterval, 5)
+        XCTAssertEqual(steps[13], 50)
+        XCTAssertEqual(steps[12], 50)
+        XCTAssertEqual(sparkline.index(at: .zero), 0, "满一分钟后曲线要从最左边画起")
     }
 }

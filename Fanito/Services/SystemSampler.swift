@@ -81,9 +81,8 @@ actor SystemSampler {
 
     private let peripheralInterval: TimeInterval = 5
     private let driveHealthInterval: TimeInterval = 5 * 60
-    private let idlePeripheralInterval: TimeInterval = 60
 
-    // 面板隐藏时放慢外设采样，菜单栏不需要这么频繁地更新。
+    // 面板开着时额外读只在面板里显示的风扇模式、热压力和电池健康度。
     private var isPanelVisible = false
 
     init(probes: Probes? = nil) {
@@ -99,7 +98,6 @@ actor SystemSampler {
 
     func setPanelVisible(_ isVisible: Bool) {
         isPanelVisible = isVisible
-        resetMetrics = true
     }
 
     /// 诊断导出按需查询已挂载卷数，不在主采样循环里枚举所有卷
@@ -326,11 +324,10 @@ extension SystemSampler {
         let stamp = SampleStamp(epoch: epoch, sampleID: sampleID, capturedAt: uptime)
         let host = hostIdentity ?? (probes == nil ? Self.loadHostIdentity() : HostDetails())
         hostIdentity = host
-        let interval = isPanelVisible ? peripheralInterval : idlePeripheralInterval
         let force = forceSlowMetrics || afterWake
-        let refresh = !controlOnly && (force || shouldRefresh(lastPeripheralSample, at: uptime, interval: interval))
+        let refresh = !controlOnly && (force || shouldRefresh(lastPeripheralSample, at: uptime, interval: peripheralInterval))
         let thermalInterval = control.needsLiveChipTemperature || livePower
-            ? FanThermalDemand.liveChipInterval - 0.1 : interval
+            ? FanThermalDemand.liveChipInterval - 0.1 : peripheralInterval
         let readChip = demand.chip && (force || controlOnly ||
             shouldRefresh(lastLiveThermalSample, at: uptime, interval: thermalInterval))
         var frame = ThermalFrame(stamp: stamp, cpu: cachedFrame?.cpu, gpu: cachedFrame?.gpu,
@@ -364,7 +361,7 @@ extension SystemSampler {
         let readVolume = !controlOnly && demand.volume && (refresh ||
             (recheckVolume && shouldRefresh(lastVolumeSample, at: uptime, interval: peripheralInterval)))
         let readPower = !controlOnly && demand.power && (force ||
-            shouldRefresh(lastPowerSample, at: uptime, interval: livePower ? FanThermalDemand.liveChipInterval - 0.1 : interval))
+            shouldRefresh(lastPowerSample, at: uptime, interval: livePower ? FanThermalDemand.liveChipInterval - 0.1 : peripheralInterval))
         if refresh { lastPeripheralSample = uptime }
         if readVolume { lastVolumeSample = uptime }
         if readDrive { lastDriveRequest = stamp }
@@ -380,8 +377,7 @@ extension SystemSampler {
         if needsSystem { resetMetrics = false }
         async let system = needsSystem ? systemLane.read(budget: budget) {
             self.metrics.withLock {
-                $0.read(requested, at: uptime, refresh: refresh, names: Set(host.coreClusters.values),
-                        visible: visible, reset: reset)
+                $0.read(requested, at: uptime, refresh: refresh, names: Set(host.coreClusters.values), reset: reset)
             }
         } : nil
         async let gpu = requested.gpu ? gpuLane.read(budget: budget) {

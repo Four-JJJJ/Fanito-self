@@ -171,9 +171,9 @@ final class SystemMonitor: ObservableObject {
         let settings = isSettingsOpen && settingsNeedsLiveData
         func visible(_ block: SystemBlockID) -> Bool { isPanelVisible && visibleBlocks.contains(block) }
         return SamplingDemand(
-            cpu: visible(.cpu) || settings || alertsEnabled,
-            memory: visible(.memory) || settings || alertsEnabled,
-            // 面板关闭期间也要保留最近一分钟的真实历史；GPU 区块被隐藏时才不采。
+            // 面板关着也照常采，区块被隐藏时才不采：打开时 CPU 第一笔才是当下的占用，GPU 也有最近一分钟的历史
+            cpu: visibleBlocks.contains(.cpu) || settings || alertsEnabled,
+            memory: visibleBlocks.contains(.memory) || settings || alertsEnabled,
             gpu: visibleBlocks.contains(.gpu),
             network: true,
             disk: true,
