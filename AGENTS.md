@@ -64,9 +64,9 @@ xcodebuild test -project Fanito.xcodeproj -scheme Fanito -destination 'platform=
      git tag -a v<MAJOR.MINOR.PATCH> -m "Fanito <MAJOR.MINOR.PATCH>"
      git push origin v<MAJOR.MINOR.PATCH>
      ```
-     若需要试跑（`dry_run=true`）或附加临时 `release_note`，改用手动触发：
+     需要附加临时更新提示时，写进标签说明正文：`git tag -a v<版本号> -m "Fanito <版本号>" -m "临时提示"`。试跑用手动触发（默认 `dry_run=true`，不打标签不发布）；手动触发加 `-f dry_run=false [-f release_note="……"]` 时，这次运行只在 `master` 最新提交上替你打标签推送，真正的发版仍由标签触发的那次运行完成：
      ```bash
-     gh workflow run release.yml --ref master -f version=<MAJOR.MINOR.PATCH> -f dry_run=false -f release_note="……"
+     gh workflow run release.yml --ref master -f version=<MAJOR.MINOR.PATCH>
      ```
-  3. **盯完并验收**：触发后通过 `gh run list --workflow release.yml --limit 1` 拿到 run ID，用 `gh run watch <run_id> --exit-status` 后台跟进直到结束；成功后核实 `gh release view v<版本号>` 已公开再向用户汇报，不要推完标签就撒手不管。
+  3. **盯完并验收**：推标签后通过 `gh run list --workflow release.yml --limit 1` 拿到标签运行的 run ID，用 `gh run watch <run_id> --exit-status` 后台跟进直到结束；成功后核实 `gh release view v<版本号>` 已公开再向用户汇报，不要推完标签就撒手不管。
   4. **失败处理**：先用 `gh run view <run_id> --log-failed` 查清原因。若是网络或 Apple 公证排队超时，直接 `gh run rerun <run_id>`（Mac mini 会在 `~/release-cache/Fanito/v<版本号>/` 保留 `notary-id` 断点续等，绝不要回退到本地发版）。若是代码编译问题，修复并推到 `master` 后按实际情况处理。

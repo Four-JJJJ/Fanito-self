@@ -32,13 +32,15 @@ git push origin v1.3.2
 
 ### 试跑或附带临时更新说明
 
-仅试跑（`--dry-run`：完整构建、签名、DMG、公证和校验，不打标签、不发布）或需要附带 `RELEASE_NOTE` 时，通过 `workflow_dispatch` 手动触发：
+临时更新提示写进标签说明正文即可：`git tag -a v1.3.2 -m "Fanito 1.3.2" -m "临时提示"`，发版时会附在更新说明末尾。
+
+仅试跑（`--dry-run`：完整构建、签名、DMG、公证和校验，不打标签、不发布）通过 `workflow_dispatch` 手动触发；手动正式发版只会在 `master` 最新提交上替你打标签推送（`release_note` 写进标签正文），真正的发版由这个标签触发的运行完成，要盯和重跑的都是那次标签运行：
 
 ```bash
 # 仅试跑
 gh workflow run release.yml --ref master -f version=1.3.2 -f dry_run=true
 
-# 正式发布并附加临时更新提示
+# 让云端打标签并附加临时更新提示
 gh workflow run release.yml --ref master -f version=1.3.2 -f dry_run=false -f release_note="……"
 ```
 
