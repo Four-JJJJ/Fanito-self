@@ -1814,6 +1814,48 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .released)
     }
 
+    func testManualCanSelectSSDThenWaitsForFreshDriveSample() async throws {
+        defer { FanThermalDemand.set(.init()) }
+        var now = 100.0
+        let controller = makeController(clock: { now })
+        try await waitUntil { controller.serviceState == .ready }
+        var curve = try XCTUnwrap(controller.curve(for: .fallback))
+        curve.sensor = .ssd
+        controller.updateCurve(curve, for: .fallback)
+        let fans = [fan(0, manual: true), fan(1, manual: true)]
+        var initial = snapshot(fans: fans)
+        let cached = TemperatureReading.single(source: "NVMe SMART (internal)", name: "SSD", value: 42,
+                                               stamp: try XCTUnwrap(initial.thermalFrame?.stamp), deviceID: 1)
+        initial.thermalFrame?.ssd = cached
+        controller.update(with: initial)
+        var requests = 0
+        controller.onFreshSampleNeeded = { requests += 1 }
+        now += 1
+        controller.selectManual()
+        var manual = snapshot(fans: fans)
+        manual.thermalFrame?.ssd = cached
+        controller.update(with: manual)
+        try await waitUntil { controller.activeMode == .manual }
+        now += 1
+        controller.selectPreset(.fallback)
+        XCTAssertEqual(controller.mode, .preset(.fallback))
+        XCTAssertEqual(requests, 2)
+        var next = snapshot(fans: fans)
+        next.thermalFrame?.ssd = cached
+        controller.update(with: next)
+        await settle()
+        XCTAssertEqual(helper.writes.count, 1)
+        XCTAssertFalse(controller.isControlling)
+        var fresh = snapshot(fans: fans)
+        let stamp = try XCTUnwrap(fresh.thermalFrame?.stamp)
+        fresh.thermalFrame?.ssd = .single(source: "NVMe SMART (internal)", name: "SSD", value: 65,
+                                          stamp: stamp, deviceID: 1)
+        controller.update(with: fresh)
+        try await waitUntil { controller.activeMode == .preset(.fallback) }
+        XCTAssertEqual(controller.controlTemperature, 65)
+        XCTAssertEqual(helper.writes.count, 2)
+    }
+
     func testChangedInternalDriveRequiresExplicitConsent() async throws {
         var now = 100.0
         let controller = makeController(clock: { now })

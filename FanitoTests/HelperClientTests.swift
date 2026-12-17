@@ -13,6 +13,7 @@ private final class AnonymousHelper: NSObject, NSXPCListenerDelegate, FanitoHelp
         var wrongRequest = false
         var failRollback = false
         var releaseRejection: ControlRejection?
+        var protectionTriggered = false
         var holdRelease = false
         var pendingRelease: (@Sendable () -> Void)?
         var legacyReleases = 0
@@ -74,6 +75,16 @@ private final class AnonymousHelper: NSObject, NSXPCListenerDelegate, FanitoHelp
         let encoded = state.withLock { state -> Data? in
             state.requests.append(request)
             state.verbs.append(verb)
+            if state.protectionTriggered {
+                if verb == "acquire" && request.explicit {
+                    state.protectionTriggered = false
+                } else {
+                    return try? JSONEncoder().encode(ControlReceipt(
+                        requestID: request.requestID, lease: state.lease, generation: 7,
+                        phase: .released, rejection: .protectionTriggered, fault: "heavyPressure"
+                    ))
+                }
+            }
             if verb == "acquire" || verb == "apply" { state.writes.append(request.targets) }
             let releasing = verb == "release"
             if releasing { state.restored += 1 }
@@ -181,6 +192,25 @@ final class HelperClientTests: XCTestCase {
             XCTAssertEqual(error.receipt?.rollbackFailed, true)
             XCTAssertEqual(error.receipt?.phase, .recoveryRequired)
         }
+    }
+
+    func testProtectionReleaseOnRenewAllowsFirstExplicitReacquisition() async throws {
+        let helper = AnonymousHelper()
+        defer { helper.stop() }
+        let client = helper.client()
+        _ = try await client.verifySession()
+        _ = try await client.apply([0: 1900], sample: sample(1), explicit: true)
+        helper.state.withLock { $0.protectionTriggered = true }
+        do {
+            _ = try await client.renew(sample: sample(2))
+            XCTFail("服务已因过热交还，不能续租")
+        } catch let error as HelperClientError {
+            XCTAssertEqual(error.receipt?.phase, .released)
+            XCTAssertEqual(error.receipt?.rejection, .protectionTriggered)
+        }
+        let receipt = try await client.apply([0: 2200], sample: sample(3), explicit: true)
+        XCTAssertEqual(receipt.phase, .controlled)
+        XCTAssertEqual(helper.state.withLock { $0.verbs }, ["hello", "acquire", "renew", "acquire"])
     }
 
     func testForeignOwnerRejectingReleaseDoesNotLockOutNextAcquire() async throws {

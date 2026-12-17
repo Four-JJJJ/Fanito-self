@@ -493,7 +493,7 @@ nonisolated final class FanHelperClient: FanHelperControlling {
                         // 睡眠时服务会独立交还。状态查询不能越过仍在途的交还。
                         if receipt.phase == .recoveryRequired || receipt.rollbackFailed {
                             session.ownership = .unconfirmed
-                        } else if (receipt.phase == .released && !failed)
+                        } else if (receipt.phase == .released && (!failed || receipt.rejection == .protectionTriggered))
                                     || ((verb == .apply || verb == .acquire) && failed) {
                             session.ownership = .released
                         }

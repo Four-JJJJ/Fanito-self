@@ -1,4 +1,5 @@
 import AppKit
+import os
 import XCTest
 @testable import Fanito
 
@@ -89,7 +90,6 @@ final class SystemMonitorTests: XCTestCase {
         sample.power.reportedFanCount = 1
         sample.power.reportedFanCountIsKnown = true
         sample.power.forceTestCapability = .absent
-        sample.network.isAvailable = true
         sample.network.downloadBytesPerSecond = 100 + seconds
         sample.diskActivity.writeBytesPerSecond = 200 + seconds
         return sample
@@ -333,7 +333,6 @@ final class SystemMonitorTests: XCTestCase {
         blocked.open()
         try await waitUntil { self.monitor.snapshot.power.cpuTemperatureCelsius == 35 }
         XCTAssertEqual(monitor.thermalRevision, 2, "超时后丢弃迟到的 99°C，只接受合并后的重试")
-        XCTAssertEqual(monitor.networkHistoryAvailable, [false, true])
     }
 
     func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
@@ -343,13 +342,15 @@ final class SystemMonitorTests: XCTestCase {
         start(ScriptedSampler([sample(0)]))
         let idle = monitor.samplingDemand
         XCTAssertTrue(idle.power)
-        XCTAssertFalse(idle.cpu || idle.memory || idle.gpu || idle.network || idle.volume || idle.disk)
+        XCTAssertTrue(idle.network && idle.disk)
+        XCTAssertFalse(idle.cpu || idle.memory || idle.gpu || idle.volume)
         XCTAssertFalse(idle.chip || idle.ssd)
         defaults.set(true, forKey: PreferenceKey.notificationAlerts)
         try await waitUntil { self.monitor.samplingDemand.cpu }
         let alarms = monitor.samplingDemand
         XCTAssertTrue(alarms.chip && alarms.memory && alarms.volume)
-        XCTAssertFalse(alarms.disk || alarms.ssd || alarms.network)
+        XCTAssertTrue(alarms.disk && alarms.network)
+        XCTAssertFalse(alarms.ssd)
         monitor.setPanelVisible(true)
         let visible = monitor.samplingDemand
         XCTAssertTrue(visible.network && visible.disk && visible.fans)
@@ -360,6 +361,27 @@ final class SystemMonitorTests: XCTestCase {
             let tolerance = SystemMonitor.timerTolerance(for: interval)
             XCTAssertGreaterThan(tolerance, 0)
             XCTAssertLessThanOrEqual(tolerance, interval * 0.1)
+        }
+    }
+
+    func testClosingAndReopeningPanelPreservesNetworkRateBaseline() async {
+        let seconds = OSAllocatedUnfairLock(initialState: UInt64(0))
+        let sampler = SystemSampler(probes: .init(
+            now: { Date(timeIntervalSinceReferenceDate: Double(seconds.withLock { $0 })) },
+            createDynamicStore: { NSObject() }, readPrimaryInterfaceName: { _ in "en0" },
+            resolveInterfaceIndex: { _ in 1 },
+            readInterfaceBytes: { _ in seconds.withLock { ($0 * 2000, $0 * 500) } }
+        ))
+        var demand = SamplingDemand.none
+        demand.network = true
+        await sampler.setPanelVisible(true)
+        _ = await sampler.sample(demand: demand)
+        for visible in [false, true] {
+            seconds.withLock { $0 += 5 }
+            await sampler.setPanelVisible(visible)
+            let sample = await sampler.sample(demand: demand)
+            XCTAssertEqual(sample.network.downloadBytesPerSecond, 2000)
+            XCTAssertEqual(sample.network.uploadBytesPerSecond, 500)
         }
     }
 
@@ -481,6 +503,35 @@ final class SystemMonitorTests: XCTestCase {
         monitor.refresh()
         try await waitUntil { self.monitor.thermalRevision == 4 }
         XCTAssertEqual(monitor.thermalHistory.map(\.date), [sample(61).date, sample(3605).date])
+    }
+
+    func testSSDLegendKeepsValidReadingAcrossEmptyBucketUntilFailure() async throws {
+        var first = sample(0)
+        first.driveHealth = DriveHealth(temperatureCelsius: 52, temperatureSource: "NVMe SMART (external)")
+        var cached = sample(5)
+        cached.driveHealth = first.driveHealth
+        cached.didSampleSSD = false
+        var failed = sample(10)
+        failed.driveHealth = first.driveHealth
+        failed.driveHealth.temperatureIsStale = true
+        start(ScriptedSampler([first, cached, failed]))
+        try await waitUntil { self.monitor.thermalRevision == 1 }
+        let section = TemperatureSection(monitor: monitor)
+        let name = try XCTUnwrap(section.subviews.firstIndex { ($0 as? NSTextField)?.stringValue == "SSD" })
+        let value = try XCTUnwrap(section.subviews.dropFirst(name + 1).first as? NumericLabel)
+        let expected = PanelFormat.degrees(52, unit: .current)
+        XCTAssertEqual(value.stringValue, expected)
+        monitor.refresh()
+        try await waitUntil { self.monitor.thermalRevision == 2 }
+        section.refresh(active: true)
+        XCTAssertEqual(value.stringValue, expected)
+        XCTAssertNil(monitor.thermalHistory.last?.ssd)
+        XCTAssertEqual(monitor.thermalHistory.last?.peak, 45)
+        monitor.refresh()
+        try await waitUntil { self.monitor.thermalRevision == 3 }
+        section.refresh(active: true)
+        XCTAssertEqual(value.stringValue, "—")
+        XCTAssertNil(monitor.thermalHistory.last?.ssd)
     }
 
     func testUnobservedChipAndStaleDriveDoNotCreateSamplesOrPeaks() async throws {

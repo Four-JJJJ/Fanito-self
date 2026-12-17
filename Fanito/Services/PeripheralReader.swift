@@ -54,7 +54,6 @@ nonisolated final class PeripheralReader {
     func read(_ demand: SamplingDemand, at uptime: TimeInterval, refresh: Bool,
               names: Set<String>, visible: Bool, reset: Bool) -> Results {
         if reset {
-            previousNetworkBytes = nil
             frequencyReader = nil
             frequencyUnavailable = false
         }

@@ -427,7 +427,13 @@ final class TemperatureSection: NSView {
             name.isHidden = series == .battery && !hasBattery
             value.isHidden = name.isHidden
             guard !name.isHidden else { continue }
-            let degrees = latest.flatMap(series.value)
+            let degrees: Double?
+            if series == .ssd {
+                let drive = monitor.snapshot.driveHealth
+                degrees = drive.temperatureIsStale ? nil : drive.temperatureCelsius.flatMap { $0.isFinite ? $0 : nil }
+            } else {
+                degrees = latest.flatMap(series.value)
+            }
             value.setNumericText(degrees.map { PanelFormat.degrees($0, unit: unit) } ?? "—")
             name.alphaValue = degrees == nil ? 0.45 : 1
             value.alphaValue = name.alphaValue

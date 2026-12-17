@@ -688,8 +688,9 @@ final class FanController: ObservableObject {
                 // 服务已注册但在临时位置用不了（构建号不一致）：说明原因，不记成期望
                 showError(FanitoLocalization.string("Drag Fanito to the Applications folder, then open it again."), kind: .service)
                 return
-            } else if case .preset(let id) = newMode, controlEngaged, currentTemperature(for: id) == nil {
-                // 接管前确认曲线有温度可用，不满足就不切换，也就不用回滚
+            } else if case .preset(let id) = newMode, controlEngaged,
+                      frame.flatMap({ curve(for: id)?.observation(in: $0) }) == nil {
+                // 切换前只看来源是否可用，新模式下发时再按本次请求时间检查读数。
                 showError(FanitoLocalization.string("No temperature reading is available for this curve."), kind: .write)
                 return
             }

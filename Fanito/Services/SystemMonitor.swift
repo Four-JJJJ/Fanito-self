@@ -83,7 +83,6 @@ final class SystemMonitor: ObservableObject {
 
     // 直接维护平铺历史数组，避免视图每次刷新时 7 次全量 .map/.compactMap 分配新数组
     private(set) var recentHistoryDates: [Date] = []
-    private(set) var networkHistoryAvailable: [Bool] = []
     private(set) var downloadHistory: [Double] = []
     private(set) var uploadHistory: [Double] = []
     private(set) var diskReadHistory: [Double] = []
@@ -175,8 +174,9 @@ final class SystemMonitor: ObservableObject {
             cpu: visible(.cpu) || settings || alertsEnabled,
             memory: visible(.memory) || settings || alertsEnabled,
             gpu: visible(.gpu),
-            network: visible(.network),
-            disk: visible(.storage),
+            // 面板关闭期间也要保留最近一分钟的真实速率。
+            network: true,
+            disk: true,
             volume: visible(.storage) || settings || alertsEnabled,
             power: visible(.power) || menuValue == .power,
             ssd: keepsThermalHistory || settings || control.needsLiveSSDTemperature,
@@ -553,7 +553,6 @@ final class SystemMonitor: ObservableObject {
         appendThermalHistory(snapshot)
         let date = snapshot.date
         recentHistoryDates.append(date)
-        networkHistoryAvailable.append(snapshot.network.isAvailable)
         downloadHistory.append(snapshot.network.downloadBytesPerSecond)
         uploadHistory.append(snapshot.network.uploadBytesPerSecond)
         diskReadHistory.append(snapshot.diskActivity.readBytesPerSecond)
@@ -571,7 +570,6 @@ final class SystemMonitor: ObservableObject {
         if let firstKept = recentHistoryDates.firstIndex(where: { $0 >= recentCutoff }) {
             if firstKept > 0 {
                 recentHistoryDates.removeFirst(firstKept)
-                networkHistoryAvailable.removeFirst(firstKept)
                 downloadHistory.removeFirst(firstKept)
                 uploadHistory.removeFirst(firstKept)
                 diskReadHistory.removeFirst(firstKept)
@@ -579,7 +577,6 @@ final class SystemMonitor: ObservableObject {
             }
         } else {
             recentHistoryDates.removeAll()
-            networkHistoryAvailable.removeAll()
             downloadHistory.removeAll()
             uploadHistory.removeAll()
             diskReadHistory.removeAll()
