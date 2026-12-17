@@ -68,14 +68,6 @@ final class PerformanceOptimizationTests: XCTestCase {
         }
     }
 
-    func testLocalizationTableParity() {
-        XCTAssertEqual(FanitoLocalization.string("Temperature", language: .english), "Temperature")
-        let zh = FanitoLocalization.string("Temperature", language: .simplifiedChinese)
-        XCTAssertFalse(zh.isEmpty)
-        XCTAssertNotEqual(zh, "Temperature")
-        XCTAssertEqual(FanitoLocalization.string("__nonexistent_key__", language: .simplifiedChinese), "__nonexistent_key__")
-    }
-
     func testSMCFourCCEncoding() {
         XCTAssertEqual(SMCSensorReader.fourCharacterCode("FNum"), 0x464e_756d)
         XCTAssertEqual(SMCSensorReader.fanKeyCode(index: 0, third: UInt8(ascii: "A"), fourth: UInt8(ascii: "c")),

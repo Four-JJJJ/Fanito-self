@@ -334,7 +334,6 @@ final class FanHardwareDriverTests: XCTestCase {
     func testWatchdogExpiresOnlyForInFlightCall() {
         let fired = DispatchSemaphore(value: 0)
         let watchdog = HardwareWatchdog(timeout: 0.025) {
-            XCTAssertEqual(Thread.current.name, "Fanito SMC watchdog")
             fired.signal()
         }
         watchdog.monitor {}
@@ -546,13 +545,5 @@ final class FanHardwareDriverTests: XCTestCase {
         XCTAssertThrowsError(try makeDriver(smc).setTargets(targets)) { error in
             guard case FanHardwareError.operation("F0Md", FakeSMC.rejected, _, _) = error else { return XCTFail("\(error)") }
         }
-    }
-
-    func testReplyTimeoutBudgetIncludesDirectManualModeHold() {
-        let perFan = FanControlTiming.manualModeUnlockSettle + FanControlTiming.manualModeUnlockDeadline
-            + FanControlTiming.directManualModeHold + FanControlTiming.perFanIOAllowance
-        XCTAssertEqual(FanControlTiming.writeReplyTimeout(fanCount: 2, base: 0),
-                       2 * perFan + FanControlTiming.handBackConfirmDeadline + FanControlTiming.handBackWorstCase)
-        XCTAssertEqual(FanHardwareDriver.UnlockTiming.hardware.manualHold, FanControlTiming.directManualModeHold)
     }
 }

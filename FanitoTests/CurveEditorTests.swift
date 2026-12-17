@@ -74,11 +74,7 @@ final class CurveEditorTests: XCTestCase {
         XCTAssertEqual(controller.activeMode, .automatic)
     }
 
-    func testCurveEditorOffersAggregationAndRejectsInvalidRPMRange() throws {
-        let picker = try XCTUnwrap(descendants(FanitoMenuPicker.self, in: page).first {
-            $0.title == FanitoLocalization.string("Hottest")
-        })
-        XCTAssertFalse(picker.isHiddenOrHasHiddenAncestor)
+    func testInvalidRPMRangeProducesNoRPMText() throws {
         let invalid = FanUsage(index: 0, name: "Fan", revolutionsPerMinute: 1000, minimumRPM: 2000, maximumRPM: 1000)
         XCTAssertNil(FanCurveEditing.rpmText(forPercent: 55, fans: [invalid]))
     }

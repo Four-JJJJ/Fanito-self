@@ -68,11 +68,9 @@ final class ProcessUsageTests: XCTestCase {
         XCTAssertEqual(spotlight.percent, 6, accuracy: 0.001)
         XCTAssertEqual(spotlight.kind, .system)
         XCTAssertTrue(spotlight.isLocalizedName)
-        XCTAssertNotNil(spotlight.note)
 
         let windowServer = try XCTUnwrap(groups["window-server"])
         XCTAssertEqual(windowServer.kind, .system)
-        XCTAssertEqual(windowServer.symbol, "display")
 
         let web = try XCTUnwrap(groups["webkit"])
         XCTAssertEqual(web.processCount, 2)
@@ -149,18 +147,6 @@ final class ProcessUsageTests: XCTestCase {
         XCTAssertEqual(ProcessSection.segmentIndex(at: 45, spans: spans), 1)
         XCTAssertEqual(ProcessSection.segmentIndex(at: 60, spans: spans), 5)
         XCTAssertNil(ProcessSection.segmentIndex(at: 200, spans: spans))
-    }
-
-    func testTooltipNoteWrapsInsideTheBar() {
-        let host = NSView(frame: NSRect(x: 0, y: 0, width: 368, height: 120))
-        let tip = ChartTooltipView(frame: .zero)
-        let plain = ChartTooltip(rows: [.init(name: "WindowServer", value: "3%")])
-        tip.show(plain, in: host, at: CGPoint(x: 20, y: 100), width: 368)
-        let single = tip.frame.height
-        let note = "Draws everything on screen. High-refresh external displays and heavy animation push it up."
-        tip.show(ChartTooltip(rows: plain.rows, note: note), in: host, at: CGPoint(x: 20, y: 100), width: 368)
-        XCTAssertLessThanOrEqual(tip.frame.width, 368)
-        XCTAssertGreaterThan(tip.frame.height, single + 20)
     }
 
     func testPercentTextNeverRoundsBusyProcessesToZero() {

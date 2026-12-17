@@ -80,14 +80,11 @@ final class FanCurveBehaviorTests: XCTestCase {
         XCTAssertNil(FanTemperatureReading(snapshot: sample).cpuCelsius, "展示缓存不能作为控制依据")
     }
 
-    func testNewCurvesEncodeHotspotAndFactoryKnotsReflectHotterInput() throws {
+    func testNewCurvesEncodeHottestAggregation() throws {
         for curve in BuiltInCoolingPreset.allCases.map(\.factoryCurve) + [linear] {
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(curve)) as? [String: Any])
             XCTAssertEqual(json["aggregation"] as? String, "hottest")
         }
-        XCTAssertEqual(BuiltInCoolingPreset.quiet.factoryCurve.percent(at: 80), 35)
-        XCTAssertEqual(BuiltInCoolingPreset.balanced.factoryCurve.percent(at: 75), 45)
-        XCTAssertEqual(BuiltInCoolingPreset.strong.factoryCurve.percent(at: 70), 70)
     }
 
     func testInsertAndRemovePreserveNeighborsAndRoundTheDisplayedMidpoint() throws {

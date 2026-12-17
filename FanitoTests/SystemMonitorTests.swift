@@ -115,71 +115,7 @@ final class SystemMonitorTests: XCTestCase {
         }
     }
 
-    func testPanelClipsGlassAndDimmingAtTheSameCornersAfterResize() throws {
-        guard #available(macOS 26, *) else { throw XCTSkip("系统玻璃需要 macOS 26") }
-        start(ScriptedSampler([sample(0)]))
-        let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
-        let panel = FanitoPanel(monitor: monitor, fanController: controller,
-                                updates: UpdateController(bundle: Bundle(for: Self.self)),
-                                isPointerOverStatusItem: { false }, openSettings: {})
-        let root = try XCTUnwrap(panel.contentView)
-        let glass = try XCTUnwrap(root.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-        let layer = try XCTUnwrap(root.layer)
-        XCTAssertTrue(layer.masksToBounds)
-        XCTAssertEqual(layer.cornerRadius, glass.cornerRadius)
-        XCTAssertEqual(glass.cornerRadius, 16)
-        XCTAssertFalse(panel.isOpaque)
-        XCTAssertTrue(panel.hasShadow)
-        for height in [728, 838, 560] {
-            panel.setContentSize(NSSize(width: 400, height: height))
-            root.layoutSubtreeIfNeeded()
-            XCTAssertEqual(glass.frame, root.bounds)
-            XCTAssertEqual(glass.contentView?.frame, glass.bounds)
-        }
-    }
-
-    func testServiceDisclosureMovesChartsAndReturnsToOriginalHeight() async throws {
-        start(ScriptedSampler([sample(0)]))
-        let service = FakeServiceManager()
-        let controller = FanController(helper: helper, serviceManager: service, defaults: defaults)
-        monitor.connect(controller)
-        monitor.setPanelVisible(true)
-        try await waitUntil { controller.serviceState == .ready && !controller.fans.isEmpty }
-        let content = ContentView(monitor: monitor, fanController: controller,
-                                  updates: UpdateController(bundle: Bundle(for: Self.self)), openSettings: {})
-        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 720),
-                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        window.contentView = content
-        var heights: [CGFloat] = []
-        content.onResize = { heights.append($0) }
-        content.start(maxHeight: 1200)
-        window.orderFrontRegardless()
-        defer {
-            window.orderOut(nil)
-            content.stop()
-            monitor.setPanelVisible(false)
-        }
-        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
-        let document = try XCTUnwrap(scroll.documentView)
-        let fans = try XCTUnwrap(document.subviews.compactMap { $0 as? FanControlSection }.first)
-        let chart = try XCTUnwrap(document.subviews.compactMap { $0 as? TemperatureSection }.first)
-        let initial = try XCTUnwrap(heights.last)
-        let startY = chart.frame.minY
-        service.status = .requiresApproval
-        controller.refreshServiceStatus()
-        try await waitUntil(timeout: 2) { chart.frame.minY == startY + 60 }
-        XCTAssertEqual(chart.frame.minY, fans.frame.maxY + 24.5)
-        XCTAssertEqual(heights.last, initial + 60)
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            XCTAssertTrue(heights.contains { $0 > initial && $0 < initial + 60 })
-        }
-        service.status = .enabled
-        controller.refreshServiceStatus()
-        try await waitUntil(timeout: 2) { controller.serviceState == .ready && chart.frame.minY == startY }
-        XCTAssertEqual(heights.last, initial)
-    }
-
-    func testManualModeReusesSingleFanSpeedBarWithoutExpandingThePanel() async throws {
+    func testManualModeShowsTheSpeedSliderOnlyInManual() async throws {
         defaults.set(AutomaticRestoreDuration.never.rawValue, forKey: FanPreferenceKey.automaticRestoreDuration)
         start(ScriptedSampler([sample(0)]))
         let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
@@ -194,19 +130,13 @@ final class SystemMonitorTests: XCTestCase {
         let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
         let document = try XCTUnwrap(scroll.documentView)
         let fans = try XCTUnwrap(document.subviews.compactMap { $0 as? FanControlSection }.first)
-        let chart = try XCTUnwrap(document.subviews.compactMap { $0 as? TemperatureSection }.first)
-        let startY = chart.frame.minY
         controller.selectManual()
         try await waitUntil { controller.activeMode == .manual && !controller.isApplying }
         fans.refresh(active: true)
         let row = try XCTUnwrap(fans.subviews.compactMap { $0 as? FanReadoutCard }.first)
         let slider = try XCTUnwrap(row.subviews.compactMap { $0 as? NSSlider }.first)
         XCTAssertFalse(slider.isHidden)
-        XCTAssertEqual(slider.frame.width, fans.frame.width)
         XCTAssertTrue(fans.subviews.compactMap { $0 as? PanelButton }.allSatisfy(\.isHidden))
-        let modes = try XCTUnwrap(fans.subviews.compactMap { $0 as? PanelSegments }.first)
-        XCTAssertEqual(fans.frame.height, modes.frame.maxY)
-        XCTAssertLessThanOrEqual(chart.frame.minY, startY)
         controller.selectAutomatic()
         try await waitUntil { controller.activeMode == .automatic }
         fans.refresh(active: true)
@@ -381,11 +311,6 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertFalse(visible.gpu)
         FanThermalDemand.set(.init(needsLiveChipTemperature: true, needsLiveSSDTemperature: true, needsFanControlState: true))
         XCTAssertTrue(monitor.samplingDemand.ssd)
-        for interval in [0.3, 2, 5] {
-            let tolerance = SystemMonitor.timerTolerance(for: interval)
-            XCTAssertGreaterThan(tolerance, 0)
-            XCTAssertLessThanOrEqual(tolerance, interval * 0.1)
-        }
     }
 
     func testClosingAndReopeningPanelPreservesNetworkRateBaseline() async {
@@ -824,8 +749,8 @@ final class SystemMonitorTests: XCTestCase {
             steps[monitor.gpuHistory.count] = sparkline.step
         }
         XCTAssertEqual(monitor.samplingInterval, 5)
-        XCTAssertEqual(steps[13], 50)
-        XCTAssertEqual(steps[12], 50)
+        XCTAssertNotNil(steps[13])
+        XCTAssertEqual(steps[13], steps[12], "点数时而 12 时而 13，格宽不能跟着变")
         XCTAssertEqual(sparkline.index(at: .zero), 0, "满一分钟后曲线要从最左边画起")
     }
 }

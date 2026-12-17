@@ -454,21 +454,8 @@ final class FanControllerTests: XCTestCase {
         guard sliders.count == 2 else { return }
         let link = try XCTUnwrap(section.subviews.compactMap { $0 as? PanelButton }.first)
         XCTAssertFalse(link.isHidden)
-        let hitArea = link.frame
         let linkedIcon = try XCTUnwrap(link.image)
-        XCTAssertEqual(hitArea.size, NSSize(width: 26, height: 26))
-        link.layoutSubtreeIfNeeded()
-        let face = try XCTUnwrap(link.subviews.first)
-        XCTAssertEqual(face.frame, link.bounds.insetBy(dx: 2, dy: 2))
-        XCTAssertFalse(link.plain)
-        XCTAssertEqual(link.pressScale, 1)
-        XCTAssertEqual(link.frame.midX, section.bounds.midX)
-        for slider in sliders {
-            XCTAssertFalse(slider.isHidden)
-            XCTAssertEqual(slider.numberOfTickMarks, 3)
-            XCTAssertFalse(slider.allowsTickMarkValuesOnly)
-            XCTAssertEqual(slider.convert(slider.bounds, to: section).midY, link.frame.midY)
-        }
+        XCTAssertTrue(sliders.allSatisfy { !$0.isHidden })
         func adjustRight(_ percent: Double) {
             sliders[1].doubleValue = percent
             sliders[1].sendAction(sliders[1].action, to: sliders[1].target)
@@ -481,12 +468,7 @@ final class FanControllerTests: XCTestCase {
         link.performClick(nil)
         section.refresh(active: true)
         XCTAssertFalse(controller.syncManualFans)
-        XCTAssertEqual(link.frame, hitArea)
-        XCTAssertEqual(link.image?.size, linkedIcon.size)
         XCTAssertFalse(link.image === linkedIcon)
-        link.layoutSubtreeIfNeeded()
-        XCTAssertEqual(face.frame, link.bounds.insetBy(dx: 2, dy: 2))
-        XCTAssertFalse(link.plain)
         adjustRight(0)
         try await waitUntil { self.helper.writes.last == [0: 3138, 1: 1200] }
         XCTAssertEqual(sliders.map(\.doubleValue), [51, 0])

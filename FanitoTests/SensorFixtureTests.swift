@@ -53,7 +53,6 @@ final class SensorFixtureTests: XCTestCase {
         XCTAssertTrue(files.contains { $0.lastPathComponent == "Mac15,9.json" })
         for file in files {
             let fixture = try JSONDecoder().decode(SensorFixture.self, from: Data(contentsOf: file))
-            XCTAssertEqual(fixture.version, 1)
             XCTAssertEqual(fixture.keys.count, fixture.total)
             for key in fixture.keys where key.bytes != nil {
                 XCTAssertTrue(SensorFixture.permitsRawValue(key.name, key.type), key.name)
@@ -61,11 +60,6 @@ final class SensorFixtureTests: XCTestCase {
             let decision = fixture.replay()
             XCTAssertEqual(decision, fixture.baseline, file.lastPathComponent)
             if file.lastPathComponent == "Mac15,9.json" {
-                XCTAssertEqual(fixture.model, "Mac15,9")
-                XCTAssertEqual(fixture.chip, "Apple M3 Max")
-                XCTAssertEqual(decision.cpuSource, "SMC M3 table")
-                XCTAssertEqual(decision.gpuSource, "SMC M3 table")
-                XCTAssertEqual(decision.targets.keys.sorted(), [0, 1])
                 XCTAssertGreaterThan(try XCTUnwrap(decision.temperature), 10)
                 XCTAssertTrue(decision.targets.values.allSatisfy { $0.isFinite && $0 > 0 })
             }

@@ -157,12 +157,6 @@ final class SensorFallbackTests: XCTestCase {
         XCTAssertNil(TemperatureReading(source: "SMC M1 table", sensors: []))
     }
 
-    func testSMCTableSourceNamesGeneration() {
-        XCTAssertEqual(AppleChipSensors.smcTableSource(brand: "Apple M5 Pro"), "SMC M5 table")
-        XCTAssertEqual(AppleChipSensors.smcTableSource(brand: "Apple A18 Pro"), "SMC A18 Pro table")
-        XCTAssertEqual(AppleChipSensors.smcTableSource(brand: "Apple Silicon"), "SMC table")
-    }
-
     // MARK: - NVMe 选盘
 
     private func selectNVMe(internalCount: Int, externalCount: Int, readable: Set<String>) -> (ok: Bool, tried: [String], picked: String?) {

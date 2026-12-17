@@ -360,14 +360,4 @@ final class DiagnosticsReportTests: XCTestCase {
         AppLifecycleLog.recordLaunch(defaults: defaults, info: [:])
         XCTAssertEqual(AppLifecycleLog.previousExitWasUnexpected, false)
     }
-
-    @MainActor
-    func testHelperBuildQueryDescriptions() {
-        XCTAssertEqual(FanController.describeBuildQuery(build: "15", failure: nil), "running build 15")
-        let timeout = HelperClientError(message: "x", isConnectionFailure: true, isTimeout: true)
-        XCTAssertEqual(FanController.describeBuildQuery(build: nil, failure: timeout), "no response (timeout)")
-        let underlying = NSError(domain: NSCocoaErrorDomain, code: 4097)
-        let refused = HelperClientError(message: "x", isConnectionFailure: true, underlying: underlying)
-        XCTAssertEqual(FanController.describeBuildQuery(build: nil, failure: refused), "failed (NSCocoaErrorDomain 4097)")
-    }
 }

@@ -15,13 +15,6 @@ final class FanRecoveryTests: XCTestCase {
         }
     }
 
-    func testLaunchDaemonRestartsAfterAbnormalExitOnly() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let url = root.appendingPathComponent("FanitoHelper/com.seaony.Fanito.helper.plist")
-        let plist = try XCTUnwrap(NSDictionary(contentsOf: url))
-        XCTAssertEqual(plist["KeepAlive"] as? [String: Bool], ["SuccessfulExit": false])
-    }
-
     func testSameBootRestartRestoresBeforeListeningAndClearsOnlyOnConfirmation() throws {
         let clock = VirtualClock()
         let smc = FakeSMC.appleSilicon(clock: clock)

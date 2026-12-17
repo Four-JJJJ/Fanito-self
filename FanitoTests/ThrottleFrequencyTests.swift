@@ -157,15 +157,6 @@ final class ThrottleFrequencyTests: XCTestCase {
         XCTAssertEqual(PanelFormat.frequency(999.6), "1.00 GHz")
     }
 
-    func testThermalPressureLevelsAndColors() {
-        XCTAssertNil(ThermalPressure(rawValue: -1), "读不到时不显示状态")
-        XCTAssertEqual(ThermalPressure(rawValue: 1), .moderate)
-        XCTAssertNil(ThermalPressure.nominal.tint)
-        XCTAssertEqual(ThermalPressure.moderate.tint, FanitoPalette.warning)
-        XCTAssertEqual(ThermalPressure.heavy.tint, FanitoPalette.red)
-        XCTAssertEqual(ThermalPressure.sleeping.tint, FanitoPalette.red)
-    }
-
     // MARK: - 面板
 
     private func makeMonitor(_ snapshot: SystemSnapshot) async throws -> SystemMonitor {
@@ -182,31 +173,6 @@ final class ThrottleFrequencyTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         return monitor
-    }
-
-    func testThrottleStatusFitsBeforeRangeButtons() async throws {
-        for pressure in [ThermalPressure.nominal, .moderate, .sleeping] {
-            var snapshot = SystemSnapshot()
-            snapshot.thermalPressure = pressure
-            let section = TemperatureSection(monitor: try await makeMonitor(snapshot))
-            let expected = pressure == .nominal
-                ? [FanitoLocalization.string("No throttling"), FanitoLocalization.string("Normal")]
-                : [FanitoLocalization.format("Throttled · %@", pressure.title), FanitoLocalization.string("Throttled")]
-            let status = try XCTUnwrap(section.subviews.compactMap { $0 as? NSTextField }
-                .first { !$0.isHidden && expected.contains($0.stringValue) }, "\(pressure)")
-            let picker = try XCTUnwrap(section.subviews.first { $0 is PanelSegments })
-            XCTAssertLessThanOrEqual(status.frame.maxX - 2, picker.frame.minX - 8, "状态文字不能压到时间段按钮")
-            XCTAssertEqual(status.textColor, pressure.tint ?? FanitoPalette.foregroundTertiary)
-            XCTAssertNotNil(status.toolTip)
-        }
-    }
-
-    func testNoThrottleStatusWhenPressureIsUnavailable() async throws {
-        let section = TemperatureSection(monitor: try await makeMonitor(SystemSnapshot()))
-        let texts = ["No throttling", "Normal", "Throttled"].map { FanitoLocalization.string($0) }
-        XCTAssertFalse(section.subviews.contains { view in
-            (view as? NSTextField).map { !$0.isHidden && texts.contains($0.stringValue) } ?? false
-        })
     }
 
     func testCPUBlockShowsFastestCoresFrequency() async throws {

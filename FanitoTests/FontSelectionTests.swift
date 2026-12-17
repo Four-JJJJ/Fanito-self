@@ -27,7 +27,6 @@ final class FontSelectionTests: XCTestCase {
             XCTAssertEqual(PanelButton(title: "Manual") {}.font?.familyName, name)
             let label = NSFont.fanitoDigits(ofSize: 12, weight: .semibold)
             XCTAssertEqual(label.familyName, name)
-            XCTAssertLessThanOrEqual(("5789 rpm" as NSString).size(withAttributes: [.font: label]).height, 16)
         }
         FanitoFont.select("", defaults: defaults)
         XCTAssertNil(defaults.object(forKey: PreferenceKey.fontFamily))

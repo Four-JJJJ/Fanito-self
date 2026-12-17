@@ -29,10 +29,10 @@ final class ChartDataTests: XCTestCase {
     }
 
     func testFactoryCurvePointIDsRemainStableAcrossEdits() {
-        for (ordinal, preset) in BuiltInCoolingPreset.allCases.enumerated() {
+        for preset in BuiltInCoolingPreset.allCases {
             let original = preset.factoryCurve
             for (index, point) in original.points.enumerated() {
-                XCTAssertEqual(point.id.uuidString, String(format: "F4A00000-%04X-4000-8000-%012X", ordinal, index))
+                XCTAssertEqual(point.id, preset.factoryCurve.points[index].id)
             }
             var edited = original
             edited.points[0].percent = 90

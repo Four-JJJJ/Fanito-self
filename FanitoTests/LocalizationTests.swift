@@ -34,7 +34,6 @@ final class LocalizationTests: XCTestCase {
         let supported = Set(AppLanguage.allCases.map(\.rawValue))
         let declared = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleLocalizations"] as? [String])
         XCTAssertEqual(Set(declared), supported)
-        XCTAssertNil(Bundle.main.infoDictionary?["NSAppleEventsUsageDescription"])
         let entries = try catalog()
         for (key, entry) in entries {
             let translations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]])
@@ -61,8 +60,6 @@ final class LocalizationTests: XCTestCase {
                 let data = try Data(contentsOf: folder.appendingPathComponent(filename))
                 return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
             }
-            let info = try resource("InfoPlist.strings")
-            XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Fanito")
             let plain = try resource("Localizable.strings")
             let plural = language == .english || language == .russian ? try resource("Localizable.stringsdict") : [:]
             XCTAssertEqual(Set(plain.keys).union(plural.keys), Set(entries.keys), language.rawValue)

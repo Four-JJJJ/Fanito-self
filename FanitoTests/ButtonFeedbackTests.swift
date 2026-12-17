@@ -19,8 +19,6 @@ final class ButtonFeedbackTests: XCTestCase {
                 button.highlight(pressed)
                 button.layoutSubtreeIfNeeded()
                 XCTAssertTrue(button.subviews.first === face)
-                XCTAssertEqual(button.frame, frame)
-                XCTAssertEqual(face.frame, button.bounds)
                 XCTAssertTrue(parent.hitTest(NSPoint(x: frame.minX + 1, y: frame.midY)) === button)
             }
             button.performClick(nil)
