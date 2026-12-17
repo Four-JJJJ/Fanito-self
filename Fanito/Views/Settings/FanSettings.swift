@@ -126,7 +126,7 @@ final class FanSettings: SettingsPage {
     func presetMenu(for id: CoolingPresetID) -> NSMenu? {
         guard !id.isBuiltIn else { return nil }
         let menu = NSMenu()
-        for (title, action) in [("Rename…", #selector(renamePreset)), ("Delete…", #selector(deletePreset))] {
+        for (title, action) in [("Rename", #selector(renamePreset)), ("Delete", #selector(deletePreset))] {
             if menu.numberOfItems > 0 { menu.addItem(.separator()) }
             let item = menu.addItem(withTitle: FanitoLocalization.string(title), action: action, keyEquivalent: "")
             item.target = self

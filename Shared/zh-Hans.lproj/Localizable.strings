@@ -34,7 +34,7 @@
 "Refresh now" = "立即刷新";
 "Quit" = "退出";
 "Quit Fanito" = "退出 Fanito";
-"Check for Updates…" = "检查更新…";
+"Check for Updates" = "检查更新";
 "Check for updates" = "检查更新";
 "Export logs" = "导出日志";
 "Shortcuts" = "快捷键";
@@ -246,7 +246,6 @@
 "CPU sensor average · °C" = "CPU 传感器平均值 · °C";
 "Scale: 0–100°C. Yellow from %@°C; red from %@°C." = "量程：0–100°C。%@°C 起显示黄色，%@°C 起显示红色。";
 
-"Settings…" = "设置…";
 "Follow system" = "跟随系统";
 "%@ s" = "%@ 秒";
 "Version" = "版本";
@@ -320,7 +319,6 @@
 "Control service installed" = "控制服务已安装";
 "Control service not installed" = "控制服务未安装";
 "Delete" = "删除";
-"Delete…" = "删除…";
 "Delete “%@”?" = "删除“%@”？";
 "Draggable temperature curve" = "可拖动的温度曲线";
 "Install" = "安装";
@@ -335,7 +333,6 @@
 "Raise temperature" = "提高温度";
 "Remove this control point" = "删掉这个控制点";
 "Rename" = "改名";
-"Rename…" = "重命名…";
 "Rename preset" = "重命名预设";
 "Reset to Default" = "恢复默认";
 "Running" = "运行中";

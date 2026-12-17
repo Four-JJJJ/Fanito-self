@@ -94,10 +94,10 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
         let app = submenu("Fanito")
         app.addItem(withTitle: FanitoLocalization.string("About Fanito"),
                     action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        app.addItem(withTitle: FanitoLocalization.string("Check for Updates…"),
+        app.addItem(withTitle: FanitoLocalization.string("Check for Updates"),
                     action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(.separator())
-        app.addItem(withTitle: FanitoLocalization.string("Settings…"),
+        app.addItem(withTitle: FanitoLocalization.string("Settings"),
                     action: #selector(openSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: FanitoLocalization.string("Hide Fanito"),
