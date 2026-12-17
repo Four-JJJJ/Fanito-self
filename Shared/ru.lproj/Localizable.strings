@@ -326,6 +326,7 @@
 "Cancel" = "Отменить";
 "Check Again" = "Проверить снова";
 "Checking the control service…" = "Проверка службы управления…";
+"Click to add · %@" = "Добавить точку · %@";
 "Control point %d" = "Контрольная точка %d";
 "Control service installed" = "Служба управления установлена";
 "Control service not installed" = "Служба управления не установлена";
@@ -339,7 +340,7 @@
 "Lower temperature" = "Понизить температуру";
 "New preset" = "Новый пресет";
 "Now %d° → %d%%" = "Сейчас %d° → %d%%";
-"Point %d of %d" = "Точка %d из %d";
+"Now %d° · %d%%" = "Сейчас %d° · %d%%";
 "Raise fan speed" = "Увеличить скорость вентилятора";
 "Raise temperature" = "Повысить температуру";
 "Remove this control point" = "Удалить эту контрольную точку";
@@ -347,7 +348,9 @@
 "Rename preset" = "Переименовать пресет";
 "Reset to Default" = "Восстановить по умолчанию";
 "Running" = "Работает";
+"Slowing to %d%%" = "Снижение до %d%%";
 "Speed" = "Скорость";
+"Speeding up to %d%%" = "Повышение до %d%%";
 "Temperature source" = "Источник температуры";
 "The preset and its curve will be removed." = "Пресет и его кривая будут удалены.";
 "This only takes a moment." = "Это займёт всего мгновение.";

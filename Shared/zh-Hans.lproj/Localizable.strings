@@ -326,6 +326,7 @@
 "Cancel" = "取消";
 "Check Again" = "重新检查";
 "Checking the control service…" = "正在检查控制服务…";
+"Click to add · %@" = "点击添加 · %@";
 "Control point %d" = "控制点 %d";
 "Control service installed" = "控制服务已安装";
 "Control service not installed" = "控制服务未安装";
@@ -339,7 +340,7 @@
 "Lower temperature" = "降低温度";
 "New preset" = "新建预设";
 "Now %d° → %d%%" = "现在 %d° → %d%%";
-"Point %d of %d" = "控制点 %d / %d";
+"Now %d° · %d%%" = "现在 %d° · %d%%";
 "Raise fan speed" = "提高转速";
 "Raise temperature" = "提高温度";
 "Remove this control point" = "删掉这个控制点";
@@ -347,7 +348,9 @@
 "Rename preset" = "重命名预设";
 "Reset to Default" = "恢复默认";
 "Running" = "运行中";
+"Slowing to %d%%" = "正在降到 %d%%";
 "Speed" = "转速";
+"Speeding up to %d%%" = "正在升到 %d%%";
 "Temperature source" = "温度来源";
 "The preset and its curve will be removed." = "这个预设和它的曲线会被删除。";
 "This only takes a moment." = "稍等片刻。";

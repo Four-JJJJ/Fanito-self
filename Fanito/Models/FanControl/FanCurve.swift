@@ -145,6 +145,23 @@ struct FanCurveProfile: Codable, Equatable, Sendable {
         return next
     }
 
+    /// 在某个温度加一个点；不给转速就取曲线在这里的值，加完曲线形状不变。
+    /// 已满、温度越界或和已有的点同温时返回 nil。
+    func insertingPoint(atCelsius celsius: Double, percent: Double? = nil) -> FanCurveProfile? {
+        let celsius = celsius.rounded()
+        guard points.count < Self.maximumPointCount,
+              (Self.minimumCelsius...Self.maximumCelsius).contains(celsius),
+              !points.contains(where: { $0.celsius.rounded() == celsius }) else {
+            return nil
+        }
+        var next = self
+        let index = points.firstIndex { $0.celsius > celsius } ?? points.count
+        // 取整：拖点和输入框都是整数百分比
+        let value = min(max(percent ?? self.percent(at: celsius), Self.minimumPercent), Self.maximumPercent)
+        next.points.insert(FanCurvePoint(celsius: celsius, percent: value.rounded()), at: index)
+        return next
+    }
+
     /// 删掉一个控制点；点不存在或已到最少点数时返回 nil。
     func removingPoint(_ id: UUID) -> FanCurveProfile? {
         guard points.count > Self.minimumPointCount,

@@ -326,6 +326,7 @@
 "Cancel" = "キャンセル";
 "Check Again" = "再確認";
 "Checking the control service…" = "コントロールサービスを確認中…";
+"Click to add · %@" = "クリックで追加 · %@";
 "Control point %d" = "コントロールポイント %d";
 "Control service installed" = "コントロールサービスはインストール済みです";
 "Control service not installed" = "コントロールサービスは未インストールです";
@@ -339,7 +340,7 @@
 "Lower temperature" = "温度を下げる";
 "New preset" = "新規プリセット";
 "Now %d° → %d%%" = "現在 %d° → %d%%";
-"Point %d of %d" = "ポイント %d / %d";
+"Now %d° · %d%%" = "現在 %d° · %d%%";
 "Raise fan speed" = "回転数を上げる";
 "Raise temperature" = "温度を上げる";
 "Remove this control point" = "このコントロールポイントを削除";
@@ -347,7 +348,9 @@
 "Rename preset" = "プリセット名を変更";
 "Reset to Default" = "初期設定に戻す";
 "Running" = "動作中";
+"Slowing to %d%%" = "%d%%まで減速中";
 "Speed" = "回転数";
+"Speeding up to %d%%" = "%d%%まで加速中";
 "Temperature source" = "温度の取得元";
 "The preset and its curve will be removed." = "このプリセットとカーブが削除されます。";
 "This only takes a moment." = "少しだけお待ちください。";

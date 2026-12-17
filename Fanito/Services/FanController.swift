@@ -551,7 +551,8 @@ final class FanController: ObservableObject {
     /// 预设模式经滞后和步长限制后的实际输出百分比。
     private var appliedPercent: Double?
     /// 硬件确认过的预设输出百分比；曲线的滞后、步长和「是否重写」都以它为准，失败后清空。
-    private var confirmedPercent: Double?
+    /// 设置里的曲线编辑器用它画「现在」的实际转速。
+    private(set) var confirmedPercent: Double?
     private var lastCurveStepUptime: TimeInterval = 0
     private var temperatureDeadline: TimeInterval?
     private var temperatureTimeoutTask: Task<Void, Never>?

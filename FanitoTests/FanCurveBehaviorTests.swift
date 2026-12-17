@@ -28,6 +28,17 @@ final class FanCurveBehaviorTests: XCTestCase {
         XCTAssertEqual(target(63), 43, accuracy: 1e-8)
     }
 
+    func testSettledPercentFollowsStepsHysteresisAndDeadband() {
+        func settled(_ temperature: Double, from previous: Double) -> Double {
+            FanCurveControlTarget.settledPercent(profile: linear, temperature: temperature, from: previous)
+        }
+        // 升温：曲线是 46%，第一步到 45% 后只差 1%，落进死区停在 45%
+        XCTAssertEqual(settled(66, from: 40), 45, accuracy: 1e-8)
+        // 降温：按 52° 查曲线是 32%，一步步降到 32% 停下
+        XCTAssertEqual(settled(50, from: 60), 32, accuracy: 1e-8)
+        XCTAssertEqual(settled(60, from: 40), 40, accuracy: 1e-8)
+    }
+
     func testDeadbandSuppressesJitterButStillReachesCustomLimits() {
         func writes(_ target: Double, from previous: Double?, force: Bool = false) -> Bool {
             FanCurveControlTarget.shouldApply(target: target, previous: previous, profile: linear, force: force)
@@ -90,6 +101,19 @@ final class FanCurveBehaviorTests: XCTestCase {
         XCTAssertEqual(last.celsius, 100)
         XCTAssertEqual(last.percent, 75)
         XCTAssertNil(edited.insertingPoint(after: last.id))
+    }
+
+    func testInsertingAtATemperatureKeepsTheCurveAndRejectsTakenOrFullSlots() throws {
+        let edited = try XCTUnwrap(linear.insertingPoint(atCelsius: 59.6))
+        XCTAssertEqual(edited.points.map(\.celsius), [40, 60, 80])
+        XCTAssertEqual(edited.points.map(\.percent), [20, 40, 60])
+        XCTAssertEqual(linear.insertingPoint(atCelsius: 30)?.points.first?.celsius, 30)
+        XCTAssertNil(linear.insertingPoint(atCelsius: 40))
+        XCTAssertNil(linear.insertingPoint(atCelsius: 101))
+        let full = FanCurveProfile(sensor: .cpu, points: stride(from: 30.0, through: 100, by: 10).map {
+            FanCurvePoint(celsius: $0, percent: $0 - 30)
+        })
+        XCTAssertNil(full.insertingPoint(atCelsius: 35))
     }
 
     func testDraggingAcrossANeighborPreservesIdentityAndAvoidsCollisions() {

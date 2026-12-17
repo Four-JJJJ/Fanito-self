@@ -51,11 +51,16 @@ final class CurveEditorTests: XCTestCase {
         }
     }
 
+    /// 画布的子视图里除了控制点还有气泡层，按读屏角色挑出控制点，从左到右排
+    private func handles(in canvas: FanCurveCanvas) -> [NSView] {
+        canvas.subviews.filter { $0.accessibilityRole() == .button }.sorted { $0.frame.midX < $1.frame.midX }
+    }
+
     func testFahrenheitEditorUsesWholeCelsiusStepsAndKeepsNeighbourSpacing() throws {
         let controller = page.fanController
         let original = controller.curve(for: .fallback)
         let editor = FanCurveSection(
-            controller: controller, presetID: .fallback, selected: nil, sources: [(.maxChip, "CPU / GPU")],
+            controller: controller, presetID: .fallback, selected: original.points.first?.id, sources: [(.maxChip, "CPU / GPU")],
             alertCelsius: 80, unit: .fahrenheit, menu: nil
         )
         editor.refresh()
@@ -63,7 +68,7 @@ final class CurveEditorTests: XCTestCase {
             $0.isEditable && $0.accessibilityLabel()?.contains("°F") == true
         })
         let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: editor.section).first)
-        let handle = try XCTUnwrap(canvas.subviews.min { $0.frame.midX < $1.frame.midX })
+        let handle = try XCTUnwrap(handles(in: canvas).first)
         XCTAssertEqual(input.stringValue, "104")
         XCTAssertEqual(handle.toolTip, "104°F, 0%")
         XCTAssertEqual(controller.curve(for: .fallback), original)
@@ -88,6 +93,8 @@ final class CurveEditorTests: XCTestCase {
     func testSensorRefreshDoesNotSubmitPartialSpeedBeforePresetSwitch() throws {
         let controller = page.fanController
         let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        XCTAssertTrue(try XCTUnwrap(handles(in: canvas).first).accessibilityPerformPress())
         let speed = try XCTUnwrap(descendants(NSTextField.self, in: page).first {
             $0.isEditable && $0.accessibilityLabel() == FanitoLocalization.string("Speed")
         })
@@ -112,7 +119,7 @@ final class CurveEditorTests: XCTestCase {
         let controller = page.fanController
         let original = controller.curve(for: .fallback)
         let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
-        let handle = try XCTUnwrap(canvas.subviews.min { $0.frame.midX < $1.frame.midX })
+        let handle = try XCTUnwrap(handles(in: canvas).first)
         let origin = handle.convert(NSPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
         func event(_ type: NSEvent.EventType, offset: CGFloat) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(
@@ -122,14 +129,195 @@ final class CurveEditorTests: XCTestCase {
             ))
         }
         handle.mouseDown(with: try event(.leftMouseDown, offset: 0))
-        handle.mouseDragged(with: try event(.leftMouseDragged, offset: 91))
+        handle.mouseDragged(with: try event(.leftMouseDragged, offset: 114))
         service.status = .requiresApproval
         controller.refreshServiceStatus()
         page.refresh()
         XCTAssertTrue(canvas.window === window)
         XCTAssertEqual(controller.curve(for: .fallback), original)
-        handle.mouseUp(with: try event(.leftMouseUp, offset: 91))
+        handle.mouseUp(with: try event(.leftMouseUp, offset: 114))
         XCTAssertEqual(controller.curve(for: .fallback).points.first?.percent, 50)
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at location: NSPoint) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: location, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+    }
+
+    private func speedField() throws -> NSTextField {
+        try XCTUnwrap(descendants(NSTextField.self, in: page).first {
+            $0.isEditable && $0.accessibilityLabel() == FanitoLocalization.string("Speed")
+        })
+    }
+
+    func testFloatingEditorFollowsSelectionAndRemovesTheSelectedPoint() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        let speed = try speedField()
+        // 打开时不选中任何点，编辑框不出来
+        XCTAssertTrue(speed.isHiddenOrHasHiddenAncestor)
+
+        let dots = handles(in: canvas)
+        XCTAssertTrue(dots[1].accessibilityPerformPress())
+        XCTAssertFalse(speed.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(speed.stringValue, String(Int(original.points[1].percent)))
+
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        canvas.keyDown(with: escape)
+        XCTAssertTrue(speed.isHiddenOrHasHiddenAncestor)
+
+        XCTAssertTrue(dots[1].accessibilityPerformPress())
+        let remove = try XCTUnwrap(descendants(FanitoFlatButton.self, in: page).first {
+            $0.toolTip == FanitoLocalization.string("Remove this control point")
+        })
+        remove.performClick(nil)
+        XCTAssertEqual(controller.curve(for: .fallback).points.map(\.id), original.points.map(\.id).filter { $0 != original.points[1].id })
+        XCTAssertTrue(speed.isHiddenOrHasHiddenAncestor)
+    }
+
+    func testClickingNearTheCurveAddsAPointThatKeepsDragging() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        let dots = handles(in: canvas)
+        // 用出厂曲线的 40° 0% 和 85° 85% 两个点反推图上的坐标
+        let (low, high) = (dots[0].frame, dots[3].frame)
+        func location(_ celsius: Double, _ percent: Double) -> NSPoint {
+            canvas.convert(NSPoint(x: low.midX + (celsius - 40) * (high.midX - low.midX) / 45,
+                                   y: low.midY + percent * (high.midY - low.midY) / 85), to: nil)
+        }
+        let onCurve = location(62, original.percent(at: 62))
+        canvas.mouseMoved(with: try mouse(.mouseMoved, at: onCurve))
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: onCurve))
+        // 按住拖的时候只在图上预览，曲线不变，运行中的风扇也就不会收到中间值；编辑框先藏起来
+        XCTAssertEqual(controller.curve(for: .fallback), original)
+        XCTAssertTrue(try speedField().isHiddenOrHasHiddenAncestor)
+
+        let target = original.percent(at: 62).rounded() + 10
+        let raised = location(62, target)
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: raised))
+        XCTAssertEqual(controller.curve(for: .fallback), original)
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: raised))
+        let added = try XCTUnwrap(controller.curve(for: .fallback).points.first { $0.celsius == 62 })
+        XCTAssertEqual(added.percent, target, accuracy: 1)
+        XCTAssertEqual(controller.curve(for: .fallback).points.count, original.points.count + 1)
+        XCTAssertFalse(try speedField().isHiddenOrHasHiddenAncestor)
+
+        // 离曲线远的地方点一下只收起编辑框，不加点
+        let away = location(50, 90)
+        canvas.mouseMoved(with: try mouse(.mouseMoved, at: away))
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: away))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: away))
+        XCTAssertEqual(controller.curve(for: .fallback).points.count, original.points.count + 1)
+        XCTAssertTrue(try speedField().isHiddenOrHasHiddenAncestor)
+    }
+
+    func testDraggingAnotherPointFirstCommitsTheTypedValue() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        let dots = handles(in: canvas)
+        XCTAssertTrue(dots[1].accessibilityPerformPress())
+        let speed = try speedField()
+        XCTAssertTrue(window.makeFirstResponder(speed))
+        let editor = try XCTUnwrap(speed.currentEditor() as? NSTextView)
+        editor.insertText("30", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+
+        // 没按回车就直接去拖另一个点：输入先提交，拖动也照常生效
+        let start = dots[2].convert(NSPoint(x: dots[2].bounds.midX, y: dots[2].bounds.midY), to: nil)
+        let raised = NSPoint(x: start.x, y: start.y + 23)
+        dots[2].mouseDown(with: try mouse(.leftMouseDown, at: start))
+        dots[2].mouseDragged(with: try mouse(.leftMouseDragged, at: raised))
+        dots[2].mouseUp(with: try mouse(.leftMouseUp, at: raised))
+        let points = controller.curve(for: .fallback).points
+        XCTAssertEqual(points[1].percent, 30)
+        XCTAssertEqual(points[2].percent, original.points[2].percent + 10, accuracy: 1)
+    }
+
+    func testRepeatedStepperClicksKeepSteppingTheSameWay() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        XCTAssertTrue(handles(in: canvas)[2].accessibilityPerformPress())
+        let stepper = try XCTUnwrap(descendants(FanitoStepper.self, in: page).first {
+            $0.accessibilityLabel() == FanitoLocalization.string("Speed")
+        })
+        // 鼠标移进浮框后停在转速步进器上半圆的同一个位置连点四下
+        let box = try XCTUnwrap(stepper.superview?.superview)
+        box.mouseEntered(with: try mouse(.mouseMoved, at: .zero))
+        let location = stepper.convert(NSPoint(x: stepper.bounds.midX, y: 5), to: nil)
+        let content = try XCTUnwrap(window.contentView)
+        for _ in 0..<4 {
+            let target = try XCTUnwrap(content.hitTest(content.convert(location, from: nil)) as? FanitoStepper)
+            window.postEvent(try mouse(.leftMouseUp, at: location), atStart: false)
+            target.mouseDown(with: try mouse(.leftMouseDown, at: location))
+        }
+        XCTAssertEqual(controller.curve(for: .fallback).points[2].percent, original.points[2].percent + 4)
+    }
+
+    func testEscapeInAFieldClosesTheEditorWithoutSaving() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: page).first)
+        XCTAssertTrue(handles(in: canvas)[1].accessibilityPerformPress())
+        let speed = try speedField()
+        XCTAssertTrue(window.makeFirstResponder(speed))
+        let editor = try XCTUnwrap(speed.currentEditor() as? NSTextView)
+        editor.insertText("80", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        // 和真按 Esc 一样，走字段编辑器的取消命令
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertTrue(speed.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(controller.curve(for: .fallback), original)
+    }
+
+    /// 这一步因为转速范围读不全没写进硬件：「现在」显示硬件确认过的转速，不把没下发的目标当成实际值。
+    func testLiveReadingShowsConfirmedOutputWhenAWriteIsSkipped() async throws {
+        var now = ProcessInfo.processInfo.systemUptime
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let controller = FanController(helper: FakeHelper(), serviceManager: FakeServiceManager(), defaults: defaults, clock: { now })
+        func sample(_ celsius: Double, manual: Bool, missingRange: Bool = false) -> SystemSnapshot {
+            var snapshot = SystemSnapshot()
+            snapshot.power.cpuTemperatureCelsius = celsius
+            snapshot.power.gpuTemperatureCelsius = celsius
+            snapshot.power.fans = (0..<2).map { index in
+                FanUsage(index: index, name: "Fan \(index + 1)", revolutionsPerMinute: 2000, minimumRPM: 1200,
+                         maximumRPM: missingRange && index == 1 ? nil : 6000, targetRPM: 2000, isManual: manual)
+            }
+            snapshot.power.reportedFanCount = 2
+            snapshot.power.fanForceTestSet = false
+            return snapshot
+        }
+        func wait(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(3)
+            while !condition() {
+                guard Date() < deadline else { return XCTFail("等待超时") }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await wait { controller.serviceState == .ready }
+        controller.update(with: sample(50, manual: false))
+        controller.selectPreset(.fallback)
+        try await wait { controller.activeMode == .preset(.fallback) && controller.confirmedPercent != nil }
+        let confirmed = try XCTUnwrap(controller.confirmedPercent)
+
+        now += 3
+        controller.update(with: sample(60, manual: true, missingRange: true))
+        try await Task.sleep(for: .milliseconds(300))
+        // 目标已经往上走了一步，但硬件还停在原来的转速
+        XCTAssertNotEqual(controller.curveOutputPercent.map { Int($0.rounded()) }, Int(confirmed.rounded()))
+        XCTAssertEqual(controller.confirmedPercent, confirmed)
+
+        let editor = FanCurveSection(controller: controller, presetID: .fallback, selected: nil, sources: [],
+                                     alertCelsius: nil, unit: .celsius, menu: nil)
+        editor.refresh()
+        let expected = FanitoLocalization.format("Now %d° · %d%%", 60, Int(confirmed.rounded()))
+        XCTAssertTrue(descendants(NSTextField.self, in: editor.section).contains { $0.stringValue.contains(expected) })
     }
 
     func testStepperTopHalfStepsUpAndBottomHalfStepsDown() throws {

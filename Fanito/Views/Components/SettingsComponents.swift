@@ -9,6 +9,8 @@ enum FanitoSettingsTheme {
     static let controlFill = adaptive(light: 0xE0E0DD, dark: 0x3A3A3E, lightHighContrast: 0xD8D8D5, darkHighContrast: 0x3A3A3E)
     static let primaryText = adaptive(light: 0x1D1D1F, dark: 0xF2F2F4, lightHighContrast: 0x000000, darkHighContrast: 0xFFFFFF)
     static let secondaryText = adaptive(light: 0x616166, dark: 0xA8A8AD, lightHighContrast: 0x3E3E42, darkHighContrast: 0xD4D4D8)
+    /// 浮在卡片上的小框（曲线编辑框、读数气泡），比卡片亮一档
+    static let popover = adaptive(light: 0xF7F7F6, dark: 0x323235, lightHighContrast: 0xFFFFFF, darkHighContrast: 0x2E2E31)
     static let controlProminent = adaptive(light: 0xD2D2CF, dark: 0x4A4A4F, lightHighContrast: 0xC4C4C0, darkHighContrast: 0x56565B)
     static let actionText = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF, lightHighContrast: 0xFFFFFF, darkHighContrast: 0x000000)
     static let disabledText = adaptive(light: 0x505055, dark: 0xB4B4B9, lightHighContrast: 0x2E2E32, darkHighContrast: 0xDCDCE0)

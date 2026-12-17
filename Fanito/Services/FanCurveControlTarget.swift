@@ -43,6 +43,19 @@ enum FanCurveControlTarget {
         return clamped
     }
 
+    /// 温度保持不变时，从 `previous` 按日常调速一步步走，最后会停下的百分比（滞后、步长和死区都算上）。
+    /// 设置里的曲线编辑器用它显示「正在升到 / 降到」。
+    static func settledPercent(profile: FanCurveProfile, temperature: Double, from previous: Double) -> Double {
+        var current = previous
+        // 每步最多变 5 个百分点，0 到 100 不超过 20 步，多留余量
+        for _ in 0..<32 {
+            let next = percent(profile: profile, temperature: temperature, previous: current, force: false)
+            guard shouldApply(target: next, previous: current, profile: profile, force: false) else { break }
+            current = next
+        }
+        return current
+    }
+
     /// 是否需要把目标写进 SMC：死区内的抖动不写，但到达曲线最低 / 最高点一定要写。
     static func shouldApply(
         target: Double,
