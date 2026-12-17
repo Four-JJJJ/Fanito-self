@@ -348,18 +348,25 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(helper.writes, [[0: 3100, 1: 3100]])
     }
 
-    func testInterruptedOldServiceMigratesBeforeRestoringTargets() async throws {
-        defaults.set("manual", forKey: FanPreferenceKey.lastMode)
-        service.needsUpdate = true
-        helper.buildError = FakeFailure.interrupted
-        service.onReRegister = { [helper] in helper?.buildError = nil }
-        let controller = makeController()
-        controller.update(with: snapshot(fans: [fan(0), fan(1)]))
-        try await waitUntil { controller.serviceState != .checking }
-        XCTAssertEqual(service.reRegistrations, 1)
-        XCTAssertEqual(controller.serviceState, .ready)
-        try await waitUntil { controller.activeMode == .manual }
-        XCTAssertEqual(helper.writes, [[0: 3100, 1: 3100]])
+    /// 升级后旧服务进程还在、或服务登记在别的副本上，连接会以中断、失效或签名不符（4102）被拒；
+    /// 都要按注册记录静默重装并恢复上次模式。1.5.0、1.5.1 只认中断，升级后直接报不可用。
+    func testRejectedOldServiceMigratesBeforeRestoringTargets() async throws {
+        for code in [NSXPCConnectionCodeSigningRequirementFailure, NSXPCConnectionInvalid, NSXPCConnectionInterrupted] {
+            helper = FakeHelper()
+            service = FakeServiceManager()
+            defaults.set("manual", forKey: FanPreferenceKey.lastMode)
+            service.needsUpdate = true
+            helper.buildError = HelperClientError(message: "rejected", isConnectionFailure: true,
+                                                  underlying: NSError(domain: NSCocoaErrorDomain, code: code))
+            service.onReRegister = { [helper] in helper?.buildError = nil }
+            let controller = makeController()
+            controller.update(with: snapshot(fans: [fan(0), fan(1)]))
+            try await waitUntil { controller.serviceState != .checking }
+            XCTAssertEqual(service.reRegistrations, 1, "错误码 \(code) 应自动重装")
+            XCTAssertEqual(controller.serviceState, .ready, "错误码 \(code)")
+            try await waitUntil { controller.activeMode == .manual }
+            XCTAssertEqual(helper.writes, [[0: 3100, 1: 3100]], "错误码 \(code)")
+        }
     }
 
     func testInterruptedMigrationDoesNotLoop() async throws {

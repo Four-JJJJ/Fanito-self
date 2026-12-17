@@ -128,7 +128,7 @@ final class FanServiceManager: FanServiceControlling {
         if let runningBuild, runningBuild != "unknown", runningBuild != Self.currentBuild { return true }
         guard let savedPath = defaults.string(forKey: Self.registeredPathKey) else { return false }
         if savedPath != Bundle.main.bundlePath { return true }
-        // 只有连接中断、拿不到回复时才查注册记录。旧版只存路径，也要能恢复一次。
+        // 只有连接被拒、拿不到回复时才查注册记录。旧版只存路径，也要能恢复一次。
         return runningBuild == nil && defaults.string(forKey: Self.registeredBuildKey) != Self.currentBuild
     }
 

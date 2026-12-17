@@ -49,9 +49,10 @@ final class ServiceLifecycle {
         lastHelperBuildResult = FanController.describeBuildQuery(build: build, failure: failure)
         lastHelperBuildQueryAt = Date()
         guard refresh() == .enabled else { return nil }
-        let underlying = (failure as? HelperClientError)?.underlying
-        let interrupted = underlying?.domain == NSCocoaErrorDomain && underlying?.code == NSXPCConnectionInterrupted
-        if !migrationAttempted, !manager.runsFromTemporaryLocation, failure == nil || interrupted,
+        // 升级后旧服务进程还在、或服务登记在别的副本上，连接会以中断、失效或签名不符（4102）被拒。
+        // 按「被拒」这一类查注册记录，不逐个列错误码，换个码就会漏；超时不算，可能只是一时卡住。
+        let rejected = (failure as? HelperClientError).map { $0.isConnectionFailure && !$0.isTimeout } ?? false
+        if !migrationAttempted, !manager.runsFromTemporaryLocation, failure == nil || rejected,
            manager.needsReRegistration(runningBuild: build) {
             try await replaceService(build: build, generation: generation)
             return nil
