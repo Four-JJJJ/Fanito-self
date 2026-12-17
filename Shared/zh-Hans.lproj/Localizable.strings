@@ -433,7 +433,6 @@
 "More" = "更多";
 "Notifications" = "通知";
 "Now %@" = "现在 %@";
-"Panel blocks" = "面板里的系统区块";
 "Same order as the panel. Drag blocks in the panel to rearrange them." = "排列和面板一致，在面板里拖动区块可以换位置。";
 "Showing %d of %d" = "显示 %d / %d 个";
 "Startup" = "启动";
@@ -463,3 +462,22 @@
 "Fanito couldn't retry automatically: %@" = "Fanito 没能自动重试：%@";
 "The Mac was asleep." = "Mac 一直在睡眠。";
 "Drag Fanito to the Applications folder, then open it again." = "请先把 Fanito 拖到「应用程序」文件夹，再打开。";
+
+"Top CPU Apps" = "CPU 占用排行";
+"Panel" = "面板";
+"%d app" = "%d 个应用";
+"%d apps" = "%d 个应用";
+"Apps using the most CPU right now, as shares of the whole CPU." = "眼下最占 CPU 的应用，百分比是占整机 CPU 的比例。";
+"%d processes" = "%d 个进程";
+"Other %d processes" = "其余 %d 个进程";
+"Quit %@" = "退出 %@";
+"About %@ cores · %d%% in Activity Monitor" = "约 %@ 个核心 · 活动监视器里约 %d%%";
+"Web content" = "网页内容";
+"Web pages shown by Safari and other apps that use WebKit." = "Safari 和其他用 WebKit 的应用里显示的网页。";
+"Spotlight indexing" = "Spotlight 索引";
+"Spotlight is indexing your disks. It calms down once indexing finishes." = "Spotlight 正在给磁盘建立索引，建完会自己降下来。";
+"Time Machine" = "时间机器";
+"Time Machine is backing up. It calms down once the backup finishes." = "时间机器正在备份，备份完会自己降下来。";
+"Photo analysis" = "照片分析";
+"Photos is analyzing your library. It usually runs while the Mac is idle and stops when it's done." = "照片正在分析图库，一般在 Mac 空闲时进行，分析完就停。";
+"Draws everything on screen. High-refresh external displays and heavy animation push it up." = "负责把画面画到屏幕上，接高刷外接显示器或动画多时会升高。";

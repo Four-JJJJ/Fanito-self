@@ -185,6 +185,8 @@ struct ChartTooltip: Equatable {
 
     var title: String?
     let rows: [Row]
+    /// 行下面的一段说明，超出宽度自动换行
+    var note: String?
 
     static func time(_ date: Date) -> String {
         date.formatted(.dateTime.hour().minute().second().locale(FanitoLocalization.currentLanguage.locale))
@@ -203,6 +205,7 @@ final class ChartTooltipView: NSView {
     private var model: ChartTooltip?
     private let font = NSFont.fanitoDigits(ofSize: 10.5, weight: .regular)
     private let bold = NSFont.fanitoDigits(ofSize: 10.5, weight: .semibold)
+    private static let noteWidth: CGFloat = 232
 
     func show(_ tooltip: ChartTooltip?, in view: NSView, at point: CGPoint, width: CGFloat) {
         guard let tooltip else {
@@ -225,8 +228,13 @@ final class ChartTooltipView: NSView {
             let rowWidth = tooltip.rows.map {
                 $0.name.size(withAttributes: [.font: font]).width + 8 + $0.value.size(withAttributes: [.font: bold]).width
             }.max() ?? 0
+            let note = tooltip.note.map {
+                ($0 as NSString).boundingRect(with: NSSize(width: Self.noteWidth, height: .greatestFiniteMagnitude),
+                                              options: .usesLineFragmentOrigin, attributes: [.font: font]).size
+            } ?? .zero
             let count = tooltip.rows.count + (tooltip.title == nil ? 0 : 1)
-            setFrameSize(NSSize(width: max(104, ceil(max(titleWidth, rowWidth)) + 16), height: CGFloat(count * 15 + 10)))
+            setFrameSize(NSSize(width: max(104, ceil(max(titleWidth, rowWidth, note.width)) + 16),
+                                height: CGFloat(count * 15 + 10) + (tooltip.note == nil ? 0 : ceil(note.height) + 2)))
             needsDisplay = true
         }
         let x = min(max(point.x - bounds.width / 2, 0), max(0, width - bounds.width))
@@ -256,6 +264,11 @@ final class ChartTooltipView: NSView {
             let x = bounds.width - 8 - row.value.size(withAttributes: [.font: bold]).width
             row.value.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: bold, .foregroundColor: row.tint ?? FanitoPalette.foreground])
             y += 15
+        }
+        if let note = model.note {
+            (note as NSString).draw(with: NSRect(x: 8, y: y + 1, width: bounds.width - 16, height: bounds.height - y - 1),
+                                    options: .usesLineFragmentOrigin,
+                                    attributes: [.font: font, .foregroundColor: FanitoPalette.foregroundSecondary])
         }
     }
 }

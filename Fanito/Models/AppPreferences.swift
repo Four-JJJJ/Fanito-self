@@ -19,9 +19,13 @@ enum PreferenceKey {
     static let alertSounds = "alertSounds"
     static let repeatAlerts = "repeatAlerts"
     static let panelBlockOrder = "panelBlockOrder"
+    /// 面板里的 CPU 占用排行是否展开，默认收起
+    static let processListExpanded = "processListExpanded"
     /// Sparkle 检查到的新版本号，面板标题栏显示「有新版本」用
     static let availableUpdateVersion = "availableUpdateVersion"
 
+    static let showTemperature = "showTemperature"
+    static let showProcessList = "showProcessList"
     static let showCPU = "showCPU"
     static let showMemory = "showMemory"
     static let showGPU = "showGPU"

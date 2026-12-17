@@ -21,6 +21,7 @@
 | 下载、上传速率 | `sysctl NET_RT_IFLIST2` 返回的 `ifi_ibytes`、`ifi_obytes` | B/D | 字节增量除以经过时间。接口名或索引变化时重建基线。单次读取失败时显示 0，保留最后一次有效计数与时间。 |
 | 启动卷容量 | 总量取 `statfs("/")` 的 `f_blocks × f_bsize`，可用量取 `URLResourceValues.volumeAvailableCapacityForImportantUsage` | A/B/D | 可用量与访达口径一致，含可清除空间；读不到时回落到 `statfs` 的 `f_bavail × f_bsize`。总量与可用量之差为已用量。磁盘空间提醒只看启动卷。 |
 | 磁盘读写速率 | `IOBlockStorageDriver → Statistics` 的 `Bytes (Read)`、`Bytes (Write)` | C/D | 按设备的注册表 ID 分别计算读写速率，再合计。新设备先建立基线，读取中断后从该设备上次有效读数计算。外接盘也可能计入。 |
+| 各应用 CPU 占用（CPU 占用排行） | `/bin/ps -axww -o pid=,pcpu=,comm=`，环境变量 `LC_ALL=C` | B/D | `ps` 带 setuid root，能读到 WindowServer、Spotlight 这类 root 进程；App 自己用 `proc_pid_rusage` 读不到它们（M3 Max 实测 1644 个进程里有 376 个读不到）。`%cpu` 是系统给各线程的近期平均，每个核心算 100%，除以逻辑核心数换成占整机的比例，和 CPU 区块同一口径。按可执行文件路径里最外层的 `.app` 合并，Chrome、Electron 的 Helper 归到主程序；Spotlight 索引、时间机器、照片分析、WindowServer 和 WebKit 网页进程按名字归组并配说明；其余按可执行文件路径归组。份额条和「其余」那一行都取自同一次 `ps` 读数。CPU 区块的整机占用比份额条多出的部分，主要是 `ps` 列不出的 kernel_task（pid 0）和中断等内核开销（M3 Max 实测约多 6–10 个百分点），这部分不进份额条，也不进排行。标题行先显示应用数，取 `NSWorkspace.runningApplications` 里 `activationPolicy` 为 `regular` 的应用，也就是程序坞里有图标的那些，菜单栏小工具和后台进程不算；后面跟 CPU 区块的整机占用。`ps` 读不到参数的进程只给括号里的名字（如 `(xcodebuild)`），去掉括号后按命令行工具归组。指针停在份额条或展开的列表上时暂停换上新读数，移开后再更新，避免行换位后点到别的应用的「退出」，提示也不会跳成别的应用。 |
 
 ## 2. 电源、温度与风扇
 
@@ -61,6 +62,7 @@
 | 电源、CPU 和 GPU 温度 | 实时界面约 5 秒，后台约 60 秒 | 运行预设或菜单栏显示温度、功耗时会加快读取。 |
 | 预设曲线评估 | 约 2 秒 | 选择 5 秒界面刷新也保留温控节奏。评估时仅在需要改变目标或重新接管时下发。 |
 | SSD SMART | 约 5 分钟 | 使用 SSD 温度调速时约 15 秒。 |
+| CPU 占用排行（`ps`） | 面板打开时约 2 秒 | 面板关上即停，不在后台读取；下次打开清掉旧排名重新读。在「显示」里关掉「CPU 占用排行」后完全不读。 |
 
 ## 5. 本机保存和导出
 

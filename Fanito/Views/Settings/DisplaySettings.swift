@@ -7,8 +7,15 @@ final class DisplaySettings: SettingsPage {
         let fanValue: MenuBarFanValue
         let order: [SystemBlockID]
         let visible: Set<SystemBlockID>
+        /// 面板里的温度图和 CPU 占用排行，没存过时显示
+        let showsTemperature: Bool
+        let showsProcesses: Bool
 
-        var count: String { FanitoLocalization.format("Showing %d of %d", visible.count, order.count) }
+        /// 温度和 CPU 占用排行跟系统区块在同一张卡片里，一起计数
+        var count: String {
+            let shown = visible.count + (showsTemperature ? 1 : 0) + (showsProcesses ? 1 : 0)
+            return FanitoLocalization.format("Showing %d of %d", shown, order.count + 2)
+        }
 
         init(defaults: UserDefaults) {
             shown = MenuBarValue(rawValue: defaults.string(forKey: PreferenceKey.menuBarValue) ?? "") ?? .fanSpeed
@@ -16,6 +23,8 @@ final class DisplaySettings: SettingsPage {
             fanValue = MenuBarFanValue(rawValue: defaults.string(forKey: PreferenceKey.menuBarFanValue) ?? "") ?? .fastest
             order = SystemBlockOrder.decode(defaults.string(forKey: PreferenceKey.panelBlockOrder) ?? "")
             visible = Set(order.filter { defaults.object(forKey: $0.visibilityPreference) as? Bool ?? true })
+            showsTemperature = defaults.object(forKey: PreferenceKey.showTemperature) as? Bool ?? true
+            showsProcesses = defaults.object(forKey: PreferenceKey.showProcessList) as? Bool ?? true
         }
     }
 
@@ -29,6 +38,7 @@ final class DisplaySettings: SettingsPage {
     private var fanRow: FanitoSideRow?
     private var blocks: SettingsGrid?
     private var cells: [BlockCell] = []
+    private var sectionCells: (temperature: BlockCell, processes: BlockCell)?
 
     override func didShow() {
         clock?.invalidate()
@@ -65,10 +75,10 @@ final class DisplaySettings: SettingsPage {
             preferences = settings
             showPicker?.updateSelection(MenuBarValue.allCases.firstIndex(of: settings.shown))
             fanPicker?.updateSelection(MenuBarFanValue.allCases.firstIndex(of: settings.fanValue))
-            if previous.visible != settings.visible {
-                blocks.updateCount(settings.count)
-                for cell in cells { cell.update(isOn: settings.visible.contains(cell.id)) }
-            }
+            blocks.updateCount(settings.count)
+            for (id, cell) in zip(settings.order, cells) { cell.update(isOn: settings.visible.contains(id)) }
+            sectionCells?.temperature.update(isOn: settings.showsTemperature)
+            sectionCells?.processes.update(isOn: settings.showsProcesses)
             if (previous.shown == .fanSpeed) != (settings.shown == .fanSpeed) {
                 let show = settings.shown == .fanSpeed
                 fanRow.isHidden = false
@@ -115,10 +125,19 @@ final class DisplaySettings: SettingsPage {
             fanRow.isHidden = true
             setFanRow(fanRow, in: menu, visible: false)
         }
-        cells = settings.order.map { BlockCell($0, isOn: settings.visible.contains($0)) }
+        let temperature = BlockCell(title: FanitoLocalization.string("Temperature"), symbol: "thermometer.medium",
+                                    key: PreferenceKey.showTemperature, isOn: settings.showsTemperature)
+        let processes = BlockCell(title: FanitoLocalization.string("Top CPU Apps"), symbol: "list.number",
+                                  key: PreferenceKey.showProcessList, isOn: settings.showsProcesses)
+        sectionCells = (temperature, processes)
+        cells = settings.order.map { id in
+            let key = id == .cpu || id == .gpu ? id.rawValue.uppercased() : id.rawValue.capitalized
+            return BlockCell(title: FanitoLocalization.string(key), symbol: id.symbol, key: id.visibilityPreference,
+                             isOn: settings.visible.contains(id))
+        }
         let blocks = SettingsGrid(
-            title: FanitoLocalization.string("Panel blocks"),
-            count: settings.count, cells: cells,
+            title: FanitoLocalization.string("Panel"),
+            count: settings.count, cells: [temperature, processes] + cells,
             footer: FanitoLocalization.string("Same order as the panel. Drag blocks in the panel to rearrange them.")
         )
         self.blocks = blocks
@@ -132,21 +151,17 @@ final class DisplaySettings: SettingsPage {
 }
 
 private final class BlockCell: NSView {
-    let id: SystemBlockID
     private let label: SettingsLabel
     private let icon = NSImageView(frame: NSRect(x: 14, y: 11, width: 18, height: 18))
     private let toggle: FanitoSwitch
 
-    init(_ id: SystemBlockID, isOn: Bool) {
-        self.id = id
-        let key = id == .cpu || id == .gpu ? id.rawValue.uppercased() : id.rawValue.capitalized
-        let title = FanitoLocalization.string(key)
+    init(title: String, symbol: String, key: String, isOn: Bool) {
         label = SettingsLabel(title)
-        toggle = FanitoSwitch(isOn: isOn) { UserDefaults.standard.set($0, forKey: id.visibilityPreference) }
+        toggle = FanitoSwitch(isOn: isOn) { UserDefaults.standard.set($0, forKey: key) }
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 40))
         label.setFrameOrigin(NSPoint(x: 40 - label.alignmentRectInsets.left, y: bounds.midY - label.frame.height / 2))
         addSubview(label)
-        icon.image = NSImage(systemSymbolName: id.symbol, accessibilityDescription: nil)
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
         addSubview(icon)
         toggle.setAccessibilityLabel(title)

@@ -147,6 +147,7 @@ final class ContentView: NSView {
     private let fans: FanControlSection
     private let temperature: TemperatureSection
     private let system: SystemSection
+    private let processes: ProcessSection
     private var subscriptions: Set<AnyCancellable> = []
     private var maxHeight: CGFloat = 0
     private var refreshPending = false
@@ -160,6 +161,7 @@ final class ContentView: NSView {
         fans = FanControlSection(fanController: fanController)
         temperature = TemperatureSection(monitor: monitor)
         system = SystemSection(monitor: monitor)
+        processes = ProcessSection(monitor: monitor)
         footer = PanelFooter(openSettings: openSettings)
         header = PanelHeader(updates: updates)
         super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 720))
@@ -174,12 +176,16 @@ final class ContentView: NSView {
         document.addSubview(fans)
         document.addSubview(temperature)
         document.addSubview(system)
+        document.addSubview(processes)
         fans.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(fansResized),
                                                name: NSView.frameDidChangeNotification, object: fans)
         temperature.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(chartResized),
                                                name: NSView.frameDidChangeNotification, object: temperature)
+        processes.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(fansResized),
+                                               name: NSView.frameDidChangeNotification, object: processes)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -217,6 +223,7 @@ final class ContentView: NSView {
         fans.refresh(active: false)
         temperature.refresh(active: false)
         system.refresh(active: false)
+        processes.refresh(active: false)
         footer.refresh(active: false)
     }
 
@@ -231,9 +238,14 @@ final class ContentView: NSView {
     }
 
     private func refresh() {
+        // 设置里关掉的区块不显示，CPU 占用排行关掉时也不再跑 ps。
+        let defaults = UserDefaults.standard
+        temperature.isHidden = !(defaults.object(forKey: PreferenceKey.showTemperature) as? Bool ?? true)
+        processes.isHidden = !(defaults.object(forKey: PreferenceKey.showProcessList) as? Bool ?? true)
         fans.refresh(active: true)
-        temperature.refresh(active: true)
+        temperature.refresh(active: !temperature.isHidden)
         system.refresh(active: true)
+        processes.refresh(active: !processes.isHidden)
         arrange()
     }
 
@@ -251,11 +263,24 @@ final class ContentView: NSView {
 
     private func arrange() {
         chartHeight = temperature.frame.height
-        temperature.setFrameOrigin(NSPoint(x: 16, y: fans.frame.maxY + 24.5))
+        var bottom = fans.frame.maxY
+        var separators: [CGFloat] = []
+        if !temperature.isHidden {
+            separators.append(bottom + 12)
+            temperature.setFrameOrigin(NSPoint(x: 16, y: bottom + 24.5))
+            bottom = temperature.frame.maxY
+        }
         // 首行标题自带上内边距，区块从分隔线下沿开始。
-        system.setFrameOrigin(NSPoint(x: 16, y: temperature.frame.maxY + 12.5))
-        document.separators = [fans.frame.maxY + 12, temperature.frame.maxY + 12]
-        let height = ceil(system.frame.maxY)
+        separators.append(bottom + 12)
+        system.setFrameOrigin(NSPoint(x: 16, y: bottom + 12.5))
+        bottom = system.frame.maxY
+        if !processes.isHidden {
+            separators.append(bottom + 12)
+            processes.setFrameOrigin(NSPoint(x: 16, y: bottom + 24.5))
+            bottom = processes.frame.maxY
+        }
+        document.separators = separators
+        let height = ceil(bottom)
         let visible = min(height, max(1, maxHeight - header.frame.height - footer.frame.height))
         let total = ceil(visible + header.frame.height + footer.frame.height)
         if document.frame.height == height && frame.height == total && scroll.frame.height == visible && window?.isVisible == true {
