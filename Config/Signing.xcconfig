@@ -1,0 +1,4 @@
+// 默认签名团队。外部贡献者在同目录新建 Local.xcconfig（已被 git 忽略），写一行 DEVELOPMENT_TEAM = <你的团队 ID> 即可覆盖，不用改工程文件。
+DEVELOPMENT_TEAM = JJJKGPY7T7
+
+#include? "Local.xcconfig"

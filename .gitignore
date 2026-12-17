@@ -9,3 +9,4 @@ build/
 *.p8
 *.provisionprofile
 sparkle-private-key*
+Config/Local.xcconfig

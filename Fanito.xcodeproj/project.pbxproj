@@ -10,6 +10,8 @@
 		A10F30A8303F000100000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A10F30A9303F000100000001 /* Sparkle */; };
 		B2000010303F000100000001 /* com.seaony.Fanito.helper in CopyFiles */ = {isa = PBXBuildFile; fileRef = B2000002303F000100000001 /* com.seaony.Fanito.helper */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		B2000011303F000100000001 /* com.seaony.Fanito.helper.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = B2000006303F000100000001 /* com.seaony.Fanito.helper.plist */; };
+		E6000004303F000100000001 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = E6000002303F000100000001 /* LICENSE */; };
+		E6000005303F000100000001 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = E6000003303F000100000001 /* NOTICE */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -60,6 +62,9 @@
 		B2000006303F000100000001 /* com.seaony.Fanito.helper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = FanitoHelper/com.seaony.Fanito.helper.plist; sourceTree = "<group>"; };
 		C3000002303F000100000001 /* FanitoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FanitoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D4000002303F000100000001 /* FanitoHelperTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FanitoHelperTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E6000001303F000100000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
+		E6000002303F000100000001 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
+		E6000003303F000100000001 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; path = NOTICE; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -168,6 +173,9 @@
 				B2000003303F000100000001 /* FanitoHelper */,
 				B2000004303F000100000001 /* FanControlShared */,
 				B2000006303F000100000001 /* com.seaony.Fanito.helper.plist */,
+				E6000001303F000100000001 /* Signing.xcconfig */,
+				E6000002303F000100000001 /* LICENSE */,
+				E6000003303F000100000001 /* NOTICE */,
 				C3000003303F000100000001 /* FanitoTests */,
 				D4000003303F000100000001 /* FanitoHelperTests */,
 				752E78AE303ECE240029D56B /* Products */,
@@ -342,6 +350,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E6000004303F000100000001 /* LICENSE in Resources */,
+				E6000005303F000100000001 /* NOTICE in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -401,6 +411,7 @@
 /* Begin XCBuildConfiguration section */
 		752E78B6303ECE250029D56B /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = E6000001303F000100000001 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -434,7 +445,6 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -465,6 +475,7 @@
 		};
 		752E78B7303ECE250029D56B /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = E6000001303F000100000001 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -498,7 +509,6 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				ENABLE_CODE_COVERAGE = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -530,7 +540,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -566,7 +575,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -598,7 +606,6 @@
 				OTHER_LDFLAGS = ("$(inherited)", "-Xlinker", "-sectcreate", "-Xlinker", __TEXT, "-Xlinker", __sensors, "-Xlinker", "$(SRCROOT)/FanControlShared/SensorTables.json");
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				MARKETING_VERSION = 1.0;
@@ -618,7 +625,6 @@
 				OTHER_LDFLAGS = ("$(inherited)", "-Xlinker", "-sectcreate", "-Xlinker", __TEXT, "-Xlinker", __sensors, "-Xlinker", "$(SRCROOT)/FanControlShared/SensorTables.json");
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				MARKETING_VERSION = 1.0;
@@ -638,7 +644,6 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.seaony.FanitoTests;
@@ -655,7 +660,6 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.seaony.FanitoTests;
@@ -672,7 +676,6 @@
 				OTHER_LDFLAGS = ("$(inherited)", "-Xlinker", "-sectcreate", "-Xlinker", __TEXT, "-Xlinker", __sensors, "-Xlinker", "$(SRCROOT)/FanControlShared/SensorTables.json");
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.seaony.FanitoHelperTests;
@@ -690,7 +693,6 @@
 				OTHER_LDFLAGS = ("$(inherited)", "-Xlinker", "-sectcreate", "-Xlinker", __TEXT, "-Xlinker", __sensors, "-Xlinker", "$(SRCROOT)/FanControlShared/SensorTables.json");
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JJJKGPY7T7;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.seaony.FanitoHelperTests;
