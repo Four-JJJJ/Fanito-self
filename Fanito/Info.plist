@@ -4,6 +4,15 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>$(DEVELOPMENT_LANGUAGE)</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>ja</string>
+        <string>ru</string>
+    </array>
+    <key>CFBundleDisplayName</key>
+    <string>$(PRODUCT_NAME)</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -24,8 +33,6 @@
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>$(INFOPLIST_KEY_NSHumanReadableCopyright)</string>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>Fanito uses System Events to inspect login items and report entries whose applications are missing.</string>
     <key>SUAutomaticallyUpdate</key>
     <true/>
     <key>SUEnableAutomaticChecks</key>

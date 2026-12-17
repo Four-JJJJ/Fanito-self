@@ -59,9 +59,9 @@ final class GeneralSettings: SettingsPage {
                 title: fontTitle, selection: FanitoFont.family, options: fonts
             ) { FanitoFont.select($0) }),
             FanitoSideRow(languageTitle, control: FanitoMenuPicker(
-                title: languageTitle, selection: FanitoLocalization.currentLanguage,
-                options: AppLanguage.allCases.map { ($0, $0.title) },
-                action: FanitoLocalization.setLanguage
+                title: languageTitle, selection: FanitoLocalization.explicitLanguage(in: defaults),
+                options: [(nil, FanitoLocalization.string("Follow system"))] + AppLanguage.allCases.map { (Optional($0), $0.title) },
+                action: { FanitoLocalization.setLanguage($0) }
             )),
             FanitoSideRow(unitTitle, control: unit)
         ])

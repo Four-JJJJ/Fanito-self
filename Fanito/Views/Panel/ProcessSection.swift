@@ -194,7 +194,7 @@ final class ProcessSection: NSView {
         }
         // 只数程序坞里有图标的应用，菜单栏小工具和后台进程不算。
         let count = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.count
-        let apps = FanitoLocalization.format(count == 1 ? "%d app" : "%d apps", count)
+        let apps = FanitoLocalization.format("%d apps", count)
         if appsLabel.stringValue != apps {
             appsLabel.stringValue = apps
             appsLabel.sizeToFit()

@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-enum AppLanguage: String, CaseIterable, Identifiable {
+nonisolated enum AppLanguage: String, CaseIterable, Identifiable {
     case english = "en"
     case simplifiedChinese = "zh-Hans"
     case japanese = "ja"
@@ -37,60 +37,56 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 enum FanitoLocalization {
     nonisolated static let preferenceKey = "appLanguage"
 
+    nonisolated static func explicitLanguage(in defaults: UserDefaults) -> AppLanguage? {
+        defaults.string(forKey: preferenceKey).flatMap(AppLanguage.init(rawValue:))
+    }
+
+    nonisolated static func resolve(in defaults: UserDefaults, preferences: [String] = Locale.preferredLanguages) -> AppLanguage {
+        if let saved = explicitLanguage(in: defaults) { return saved }
+        let matches = Bundle.preferredLocalizations(from: AppLanguage.allCases.map(\.rawValue), forPreferences: preferences)
+        return matches.first.flatMap(AppLanguage.init(rawValue:)) ?? .english
+    }
+
     private nonisolated static let languageLock: OSAllocatedUnfairLock<AppLanguage> = {
-        let initial = AppLanguage(
-            rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? AppLanguage.english.rawValue
-        ) ?? .english
-        let lock = OSAllocatedUnfairLock(initialState: initial)
+        let lock = OSAllocatedUnfairLock(initialState: resolve(in: .standard))
         NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: UserDefaults.standard,
-            queue: nil
+            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil
         ) { _ in
-            let updated = AppLanguage(
-                rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? AppLanguage.english.rawValue
-            ) ?? .english
+            let updated = resolve(in: .standard)
             lock.withLock { $0 = updated }
         }
         return lock
     }()
 
-    /// 各语言词表首次用到时一次性加载到内存，避免每次 UI 刷新都查磁盘 `.lproj` 路径和创建 `Bundle`
-    private nonisolated static let simplifiedChineseTable = loadTable(.simplifiedChinese)
-    private nonisolated static let japaneseTable = loadTable(.japanese)
-    private nonisolated static let russianTable = loadTable(.russian)
-
-    private nonisolated static func loadTable(_ language: AppLanguage) -> [String: String] {
-        guard let path = Bundle.main.path(forResource: language.rawValue, ofType: "lproj"),
-              let stringsPath = Bundle(path: path)?.path(forResource: "Localizable", ofType: "strings"),
-              let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: String]
-        else {
-            return [:]
+    // 让 Foundation 同时加载普通字符串和复数规则，按应用语言选择资源包。
+    private nonisolated static let bundles: [AppLanguage: Bundle] = {
+        var result: [AppLanguage: Bundle] = [:]
+        for language in AppLanguage.allCases {
+            if let url = Bundle.main.url(forResource: language.rawValue, withExtension: "lproj") {
+                result[language] = Bundle(url: url)
+            }
         }
-        return dict
-    }
+        return result
+    }()
 
     nonisolated static var currentLanguage: AppLanguage {
         languageLock.withLock { $0 }
     }
 
-    nonisolated static func setLanguage(_ language: AppLanguage) {
-        UserDefaults.standard.set(language.rawValue, forKey: preferenceKey)
-        languageLock.withLock { $0 = language }
+    nonisolated static func setLanguage(_ language: AppLanguage?, in defaults: UserDefaults = .standard) {
+        if let language {
+            defaults.set(language.rawValue, forKey: preferenceKey)
+        } else {
+            defaults.removeObject(forKey: preferenceKey)
+        }
+        if defaults === UserDefaults.standard {
+            let updated = resolve(in: defaults)
+            languageLock.withLock { $0 = updated }
+        }
     }
 
     nonisolated static func string(_ key: String, language: AppLanguage? = nil) -> String {
-        let selectedLanguage = language ?? currentLanguage
-        switch selectedLanguage {
-        case .english:
-            return key
-        case .simplifiedChinese:
-            return simplifiedChineseTable[key] ?? key
-        case .japanese:
-            return japaneseTable[key] ?? key
-        case .russian:
-            return russianTable[key] ?? key
-        }
+        bundles[language ?? currentLanguage]?.localizedString(forKey: key, value: nil, table: nil) ?? key
     }
 
     nonisolated static func format(_ key: String, _ arguments: CVarArg...) -> String {
