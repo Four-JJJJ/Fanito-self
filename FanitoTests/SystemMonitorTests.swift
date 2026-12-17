@@ -780,4 +780,25 @@ final class SystemMonitorTests: XCTestCase {
         monitor.setSamplingInterval(1)
         XCTAssertEqual(monitor.samplingInterval, 1)
     }
+
+    func testGPUSparklineKeepsItsStepWhenTheSixtySecondWindowGainsOrLosesAPoint() async throws {
+        // 采样间隔有抖动，60 秒窗口里时而 61 个点、时而 60 个点；格宽跟着变，滑动时整条线就会往回缩一下
+        let samples = ((0...61).map(Double.init) + [62.5]).map { seconds -> SystemSnapshot in
+            var snapshot = self.sample(seconds)
+            snapshot.gpu.utilizationPercent = seconds
+            return snapshot
+        }
+        start(ScriptedSampler(samples))
+        let sparkline = HistorySparkline(id: .gpu, frame: NSRect(x: 0, y: 0, width: 590, height: 40))
+        let tip = ChartTooltipView(frame: .zero)
+        var steps: [Int: CGFloat] = [:]
+        for (index, snapshot) in samples.enumerated() {
+            if index > 0 { monitor.refresh() }
+            try await waitUntil { self.monitor.gpuHistoryDates.last == snapshot.date }
+            sparkline.update(monitor: monitor, cursor: nil, active: false, tip: tip)
+            steps[monitor.gpuHistory.count] = sparkline.step
+        }
+        XCTAssertEqual(steps[61], 10)
+        XCTAssertEqual(steps[60], 10)
+    }
 }

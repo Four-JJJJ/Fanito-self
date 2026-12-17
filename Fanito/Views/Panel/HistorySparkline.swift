@@ -10,10 +10,12 @@ final class HistorySparkline: NSView {
     private var hovered: Int?
     private var active = false
     private let slots = 30
-    private var step: CGFloat {
-        bounds.width / CGFloat(id == .gpu ? max(1, dates.count - 1) : slots)
+    /// GPU 折线固定画最近 60 个点并靠右对齐。按 60 秒窗口铺满时点数会在 60、61 间跳，格宽跟着变，滑动就会往回缩一下
+    private let gpuSlots = 60
+    var step: CGFloat {
+        bounds.width / CGFloat(id == .gpu ? gpuSlots - 1 : slots)
     }
-    private var first: Int { id == .gpu ? 0 : slots - dates.count }
+    private var first: Int { (id == .gpu ? gpuSlots : slots) - dates.count }
 
     init(id: SystemBlockID, frame: NSRect) {
         self.id = id
@@ -26,17 +28,19 @@ final class HistorySparkline: NSView {
 
     func index(at point: CGPoint) -> Int {
         let position = point.x / step
-        return id == .gpu ? Int(position.rounded()) : Int(position) - first
+        return (id == .gpu ? Int(position.rounded()) : Int(position)) - first
     }
 
     func update(monitor: SystemMonitor, cursor: CGPoint?, active: Bool, tip: ChartTooltipView) {
         let times = id == .gpu ? monitor.gpuHistoryDates : monitor.recentHistoryDates
-        let changed = dates.last != times.last || dates.count != (id == .gpu ? times.count : min(slots, times.count))
+        let changed = dates.last != times.last || dates.count != min(id == .gpu ? gpuSlots : slots, times.count)
         if changed {
             switch id {
             case .gpu:
-                primary = monitor.gpuHistory
-                dates = times
+                let end = min(monitor.gpuHistory.count, times.count)
+                let range = max(0, end - gpuSlots)..<end
+                primary = Array(monitor.gpuHistory[range])
+                dates = Array(times[range])
             case .network, .storage:
                 let a = id == .network ? monitor.downloadHistory : monitor.diskReadHistory
                 let b = id == .network ? monitor.uploadHistory : monitor.diskWriteHistory
@@ -69,7 +73,7 @@ final class HistorySparkline: NSView {
         let x: CGFloat
         if id == .gpu {
             rows = [.init(name: "GPU", value: PanelFormat.percent(primary[index]))]
-            x = CGFloat(index) * step
+            x = CGFloat(first + index) * step
         } else {
             rows = [
                 .init(name: FanitoLocalization.string(id == .network ? "Download" : "Read"), value: PanelFormat.rate(primary[index])),
@@ -112,7 +116,7 @@ final class HistorySparkline: NSView {
         let pad = (maxValue - minValue) * 0.15
         let range = max(0.001, maxValue - minValue + 2 * pad)
         func point(_ index: Int) -> CGPoint {
-            CGPoint(x: CGFloat(index) * step,
+            CGPoint(x: CGFloat(first + index) * step,
                     y: 1 + (bounds.height - 2) * (1 - (primary[index] - minValue + pad) / range))
         }
         let path = NSBezierPath()
@@ -124,7 +128,7 @@ final class HistorySparkline: NSView {
         FanitoPalette.foreground.opacity(0.7).setStroke()
         path.stroke()
         path.line(to: CGPoint(x: bounds.width, y: bounds.height))
-        path.line(to: CGPoint(x: 0, y: bounds.height))
+        path.line(to: CGPoint(x: point(0).x, y: bounds.height))
         FanitoPalette.foreground.opacity(0.07).setFill()
         path.fill()
         if let hovered {
