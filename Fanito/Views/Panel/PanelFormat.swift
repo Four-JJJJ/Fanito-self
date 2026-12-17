@@ -173,7 +173,7 @@ nonisolated enum PanelFormat {
         "\(Int(value.rounded()))"
     }
 
-    static func degrees(_ value: Double) -> String {
-        "\(Int(value.rounded()))°"
+    static func degrees(_ celsius: Double, unit: TemperatureUnit, showUnit: Bool = false) -> String {
+        "\(unit.rounded(celsius))\(showUnit ? unit.symbol : "°")"
     }
 }

@@ -202,16 +202,35 @@ final class SystemMonitorTests: XCTestCase {
         }
     }
 
+    func testTemperaturePreferenceChangesReadingsWithoutChangingHistory() async throws {
+        start(ScriptedSampler([sample(0, cpu: 45)]))
+        try await waitUntil { self.monitor.snapshot.power.cpuTemperatureCelsius == 45 }
+        func reading() -> MenuBarStrip.Item {
+            MenuBarStrip.Item(.temperature, style: .iconValue, fanValue: .fastest, monitor: monitor,
+                              language: .english, temperatureUnit: .read(from: defaults))
+        }
+        let original = reading()
+        XCTAssertEqual(original.value, "45°C")
+        defaults.set(TemperatureUnit.fahrenheit.rawValue, forKey: PreferenceKey.temperatureUnit)
+        let converted = reading()
+        XCTAssertEqual(converted.value, "113°F")
+        XCTAssertFalse(original.hasSameImage(as: converted))
+        XCTAssertEqual(monitor.thermalHistory.last?.cpu, 45)
+        XCTAssertEqual(PanelFormat.degrees(37.6, unit: .fahrenheit), "100°")
+        defaults.set(TemperatureUnit.celsius.rawValue, forKey: PreferenceKey.temperatureUnit)
+        XCTAssertEqual(reading(), original)
+    }
+
     func testMenuBarRedrawsSameReadingAfterFontChange() async throws {
         start(ScriptedSampler([sample(0)]))
         try await waitUntil { self.monitor.snapshot.power.cpuTemperatureCelsius == 45 }
         let original = FanitoFont.family
         defer { FanitoFont.select(original, defaults: defaults) }
         func reading() -> MenuBarStrip.Item {
-            MenuBarStrip.Item(.temperature, style: .iconValue, fanValue: .fastest, monitor: monitor, language: .english)
+            MenuBarStrip.Item(.temperature, style: .iconValue, fanValue: .fastest, monitor: monitor, language: .english, temperatureUnit: .celsius)
         }
         let before = reading()
-        XCTAssertEqual(before.value, "45°")
+        XCTAssertEqual(before.value, "45°C")
         FanitoFont.select(original == "Menlo" ? "Helvetica Neue" : "Menlo", defaults: defaults)
         let after = reading()
         XCTAssertEqual(after.value, before.value)

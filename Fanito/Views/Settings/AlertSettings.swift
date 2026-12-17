@@ -20,7 +20,7 @@ final class AlertSettings: SettingsPage {
     private let repeatAlerts = FanitoSwitch(isOn: false) { UserDefaults.standard.set($0, forKey: PreferenceKey.repeatAlerts) }
     private let cpu = ThresholdCell("CPU load", key: PreferenceKey.cpuAlertThreshold, initial: 85)
     private let memory = ThresholdCell("Memory used", key: PreferenceKey.memoryAlertThreshold, initial: 90)
-    private let temperature = ThresholdCell("CPU temperature", key: PreferenceKey.temperatureAlertThreshold, initial: 80, unit: "°C")
+    private let temperature = ThresholdCell("CPU temperature", key: PreferenceKey.temperatureAlertThreshold, initial: 80)
     private let disk = ThresholdCell("Disk space used", key: PreferenceKey.diskAlertThreshold, initial: 90, hint: "boot volume")
 
     private var activeObserver: NSObjectProtocol?
@@ -70,7 +70,7 @@ final class AlertSettings: SettingsPage {
         let snapshot = monitor.snapshot
         cpu.update(now: snapshot.cpu.total, enabled: enabled)
         memory.update(now: snapshot.memory.usedPercent, enabled: enabled)
-        temperature.update(now: snapshot.power.cpuTemperatureCelsius, enabled: enabled)
+        temperature.update(now: snapshot.power.cpuTemperatureCelsius, enabled: enabled, temperatureUnit: .current)
         disk.update(now: snapshot.volumes.first { $0.mountPath == "/" }?.usedPercent, enabled: enabled)
 
         let footnote: String?
@@ -159,17 +159,16 @@ final class AlertSettings: SettingsPage {
 
 private final class ThresholdCell: NSView {
     private let key: String
-    private let unit: String
+    private var temperatureUnit: TemperatureUnit?
     private let hint: String?
     private let initial: Double
     private let reading = SettingsLabel("", size: 11, color: FanitoSettingsTheme.secondaryText)
     private let value = NumericLabel(font: .fanitoDigits(ofSize: 24, weight: .semibold), color: FanitoSettingsTheme.primaryText)
     private let stepper = ThresholdStepper()
-    var threshold: Double { stepper.doubleValue }
+    var threshold: Double { temperatureUnit?.celsius(from: stepper.doubleValue) ?? stepper.doubleValue }
 
-    init(_ title: String, key: String, initial: Double, unit: String = "%", hint: String? = nil) {
+    init(_ title: String, key: String, initial: Double, hint: String? = nil) {
         self.key = key
-        self.unit = unit
         self.initial = initial
         self.hint = hint
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 62))
@@ -203,19 +202,30 @@ private final class ThresholdCell: NSView {
         UserDefaults.standard.set(threshold, forKey: key)
     }
 
-    func update(now: Double?, enabled: Bool) {
+    func update(now: Double?, enabled: Bool, temperatureUnit: TemperatureUnit? = nil) {
+        if let temperatureUnit, self.temperatureUnit != temperatureUnit {
+            self.temperatureUnit = temperatureUnit
+            stepper.minValue = temperatureUnit.display(AlertMonitor.thresholdRange.lowerBound)
+            stepper.maxValue = temperatureUnit.display(AlertMonitor.thresholdRange.upperBound)
+            // 保持每档 5°C 的实际温差。
+            stepper.increment = temperatureUnit.display(5) - temperatureUnit.display(0)
+        }
         let stored = UserDefaults.standard.double(forKey: key)
         let next = stored == 0 ? initial : stored
-        if threshold != next { stepper.doubleValue = next }
+        let displayed = temperatureUnit?.display(next) ?? next
+        if stepper.doubleValue != displayed { stepper.doubleValue = displayed }
         stepper.isEnabled = enabled
-        let text = "\(Int(threshold))\(unit)"
+        let unit = temperatureUnit?.symbol ?? "%"
+        let text = "\(Int(stepper.doubleValue.rounded()))\(unit)"
         if value.stringValue != text {
             value.setNumericText(text, fit: false)
             stepper.setAccessibilityValueDescription(text)
         }
 
         // 89.8% 还没到 90% 的阈值，不能四舍五入。
-        let nowText = FanitoLocalization.format("Now %@", now.map { "\(Int($0.rounded(.down)))\(unit)" } ?? "—")
+        let nowText = FanitoLocalization.format("Now %@", now.map {
+            "\(Int((temperatureUnit?.display($0) ?? $0).rounded(.down)))\(unit)"
+        } ?? "—")
         let detail = hint.map { FanitoLocalization.string($0) + " · " + nowText } ?? nowText
         if reading.stringValue != detail { reading.stringValue = detail }
     }

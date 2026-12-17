@@ -9,6 +9,7 @@ final class FanitoPanel: NSPanel {
     private var anchor = NSPoint.zero
     private var available = NSRect.zero
     private var outsideClick: Any?
+    private var dismissedAt: TimeInterval?
 
     override var canBecomeKey: Bool { true }
 
@@ -67,6 +68,13 @@ final class FanitoPanel: NSPanel {
         return NSRect(x: x, y: max(visible.minY, top - height), width: 400, height: height)
     }
 
+    func shouldPresent(for event: NSEvent?) -> Bool {
+        guard !monitor.isPanelVisible else { return false }
+        // 菜单栏按下时，失焦或外部点击可能先收起面板。同一次按下不能再把它打开。
+        guard let dismissedAt, let event, event.type == .leftMouseDown || event.type == .rightMouseDown else { return true }
+        return event.timestamp > dismissedAt
+    }
+
     func present(from button: NSStatusBarButton) {
         guard let host = button.window else { return }
         let rect = host.convertToScreen(button.convert(button.bounds, to: nil))
@@ -92,6 +100,7 @@ final class FanitoPanel: NSPanel {
 
     func dismiss() {
         guard monitor.isPanelVisible else { return }
+        dismissedAt = ProcessInfo.processInfo.systemUptime
         if let outsideClick { NSEvent.removeMonitor(outsideClick); self.outsideClick = nil }
         monitor.setPanelVisible(false)
         content.stop()
@@ -242,7 +251,8 @@ final class ContentView: NSView {
     private func arrange() {
         chartHeight = temperature.frame.height
         temperature.setFrameOrigin(NSPoint(x: 16, y: fans.frame.maxY + 24.5))
-        system.setFrameOrigin(NSPoint(x: 16, y: temperature.frame.maxY + 24.5))
+        // 首行标题自带上内边距，区块从分隔线下沿开始。
+        system.setFrameOrigin(NSPoint(x: 16, y: temperature.frame.maxY + 12.5))
         document.separators = [fans.frame.maxY + 12, temperature.frame.maxY + 12]
         let height = ceil(system.frame.maxY)
         let visible = min(height, max(1, maxHeight - header.frame.height - footer.frame.height))

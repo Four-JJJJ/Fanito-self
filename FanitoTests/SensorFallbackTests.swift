@@ -52,6 +52,38 @@ final class SensorFallbackTests: XCTestCase {
         XCTAssertNil(SystemSampler.internalBattery(in: []))
     }
 
+    func testBatteryHealthUsesReportedMaximumCapacityOnly() {
+        func report(_ capacity: String) -> Data {
+            Data("""
+            {"SPPowerDataType":[{"_name":"sppower_information"},
+            {"_name":"spbattery_information","sppower_battery_health_info":{
+              "sppower_battery_cycle_count":42,"sppower_battery_health":"Good",
+              "sppower_battery_health_maximum_capacity":"\(capacity)"}}]}
+            """.utf8)
+        }
+        XCTAssertEqual(SystemSampler.batteryHealthPercent(in: report("87%")), 87)
+        XCTAssertEqual(SystemSampler.batteryHealthPercent(in: report("100%")), 100)
+        for invalid in ["", "0%", "101%", "NaN%", "80"] {
+            XCTAssertNil(SystemSampler.batteryHealthPercent(in: report(invalid)))
+        }
+        XCTAssertNil(SystemSampler.batteryHealthPercent(in: Data(#"{"SPPowerDataType":[]}"#.utf8)))
+        XCTAssertNil(SystemSampler.batteryHealthPercent(in: Data()))
+    }
+
+    @MainActor
+    func testPowerTooltipSeparatesChargeHealthAndCycles() {
+        let graphic = PowerFlowGraphic(frame: .zero)
+        var power = PowerUsage(batteryPercent: 80, isExternalPowerConnected: true, cycleCount: 42, batteryHealthPercent: 87)
+        let rows = graphic.powerTooltip(power, emphasized: 1).rows
+        XCTAssertEqual(rows.suffix(3).map(\.value), ["80%", "87%", "42"])
+        XCTAssertEqual(rows.dropLast().last?.name, FanitoLocalization.string("Battery health"))
+        power.batteryHealthPercent = nil
+        XCTAssertEqual(graphic.powerTooltip(power, emphasized: 1).rows.suffix(2).map(\.value), ["80%", "42"])
+        power.batteryPercent = nil
+        power.batteryHealthPercent = 87
+        XCTAssertEqual(graphic.powerTooltip(power, emphasized: 1).rows.count, 1)
+    }
+
     // MARK: - SSD
 
     func testNVMeTemperatureAcceptsOnlyTenToOneTwentyCelsius() {

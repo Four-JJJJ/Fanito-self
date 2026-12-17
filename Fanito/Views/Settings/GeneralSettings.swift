@@ -9,6 +9,7 @@ final class GeneralSettings: SettingsPage {
     private lazy var fonts = FanitoFont.options()
     private var fontFamily: String?
     private var appearancePicker: FanitoMenuPicker?
+    private var unitPicker: FanitoMenuPicker?
     private var intervalPicker: FanitoMenuPicker?
     private var startup: FanitoFormSection?
     private lazy var login = FanitoSwitch(isOn: false) { [weak self] in self?.updateLoginItem($0) }
@@ -17,6 +18,7 @@ final class GeneralSettings: SettingsPage {
     override func refresh() {
         let defaults = UserDefaults.standard
         let appearance = AppAppearance(rawValue: defaults.string(forKey: PreferenceKey.appearance) ?? "") ?? .system
+        let temperatureUnit = TemperatureUnit.read(from: defaults)
         let samplingInterval = defaults.object(forKey: PreferenceKey.samplingInterval) as? Double ?? 0.5
         let intervals = [0.3, 0.5, 1.0, 2.0, 5.0]
         // 需要批准时系统已登记，开关保持开，并提示去系统设置批准
@@ -29,6 +31,7 @@ final class GeneralSettings: SettingsPage {
         // 换字体才需重新测量整页。其它偏好变化保留原菜单和焦点。
         if fontFamily == FanitoFont.family && !approvalChanged {
             appearancePicker?.updateSelection(AppAppearance.allCases.firstIndex(of: appearance))
+            unitPicker?.updateSelection(TemperatureUnit.allCases.firstIndex(of: temperatureUnit))
             intervalPicker?.updateSelection(intervals.firstIndex(of: samplingInterval))
             return
         }
@@ -43,6 +46,13 @@ final class GeneralSettings: SettingsPage {
             }
         ) { defaults.set($0.rawValue, forKey: PreferenceKey.appearance) }
         appearancePicker = picker
+        let unitTitle = FanitoLocalization.string("Temperature unit")
+        let unit = FanitoMenuPicker(
+            title: unitTitle, selection: temperatureUnit,
+            options: [(.celsius, FanitoLocalization.string("Celsius (°C)")),
+                      (.fahrenheit, FanitoLocalization.string("Fahrenheit (°F)"))]
+        ) { defaults.set($0.rawValue, forKey: PreferenceKey.temperatureUnit) }
+        unitPicker = unit
         let appearanceSection = FanitoFormSection(title: appearanceTitle, rows: [
             FanitoSideRow(appearanceTitle, control: picker),
             FanitoSideRow(fontTitle, control: FanitoMenuPicker(
@@ -52,7 +62,8 @@ final class GeneralSettings: SettingsPage {
                 title: languageTitle, selection: FanitoLocalization.currentLanguage,
                 options: [(.english, "English"), (.simplifiedChinese, "简体中文")],
                 action: FanitoLocalization.setLanguage
-            ))
+            )),
+            FanitoSideRow(unitTitle, control: unit)
         ])
 
         var startupRows = [FanitoSideRow(FanitoLocalization.string("Launch at login"), control: login)]

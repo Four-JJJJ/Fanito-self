@@ -243,6 +243,7 @@ final class TemperatureSection: NSView {
     private var chart: ThermalChart.Data?
     private var revision: UInt64?
     private var language: AppLanguage?
+    private var unit = TemperatureUnit.current
     private let picker = PanelSegments(style: .range)
     private let title = NSTextField(labelWithString: "")
     private let peakLabel = NSTextField(labelWithString: "")
@@ -309,7 +310,9 @@ final class TemperatureSection: NSView {
             return
         }
         let localized = FanitoLocalization.currentLanguage
-        guard revision != monitor.thermalRevision || language != localized else { return }
+        let selectedUnit = TemperatureUnit.current
+        guard revision != monitor.thermalRevision || language != localized || unit != selectedUnit else { return }
+        unit = selectedUnit
         if revision == nil || language != localized { updateTitles() }
         if revision != monitor.thermalRevision {
             chart = ThermalChart.build(
@@ -333,7 +336,7 @@ final class TemperatureSection: NSView {
         peakLabel.isHidden = chart.peak == nil
         peakValue.isHidden = chart.peak == nil
         if let peak = chart.peak {
-            peakValue.setNumericText(PanelFormat.degrees(peak))
+            peakValue.setNumericText(PanelFormat.degrees(peak, unit: unit, showUnit: true))
             place(peakValue, x: peakLabel.frame.maxX - 2 + 4, centerY: 12.5)
         }
         updateLegend(latest: monitor.thermalHistory.last, hasBattery: chart.hasBattery)
@@ -376,7 +379,7 @@ final class TemperatureSection: NSView {
             value.isHidden = name.isHidden
             guard !name.isHidden else { continue }
             let degrees = latest.flatMap(series.value)
-            value.setNumericText(degrees.map(PanelFormat.degrees) ?? "—")
+            value.setNumericText(degrees.map { PanelFormat.degrees($0, unit: unit) } ?? "—")
             name.alphaValue = degrees == nil ? 0.45 : 1
             value.alphaValue = name.alphaValue
             itemWidths += 14 + 5 + (name.frame.width - 4) + 5 + (value.frame.width - 4)
@@ -448,7 +451,7 @@ final class TemperatureSection: NSView {
         context.strokePath()
         for tick in chart.ticks {
             let y = Self.yPosition(tick, domain: chart.domain, in: plot)
-            drawText(PanelFormat.degrees(tick), x: plot.maxX + 4, y: y)
+            drawText(PanelFormat.degrees(tick, unit: unit), x: plot.maxX + 4, y: y)
         }
         // 淡色先画，CPU 留在最上层
         for (series, values) in chart.lines.reversed() {
@@ -519,7 +522,7 @@ final class TemperatureSection: NSView {
             cursor.isHidden = false
             let time = chart.start.addingTimeInterval((Double(index) + 0.5) * range.rawValue / Double(Self.lineBinCount))
             let rows = chart.lines.filter { $0.0 != .battery || chart.hasBattery }.map { series, values in
-                ChartTooltip.Row(name: series.title, value: values[index].map(PanelFormat.degrees) ?? "—")
+                ChartTooltip.Row(name: series.title, value: values[index].map { PanelFormat.degrees($0, unit: unit, showUnit: true) } ?? "—")
             }
             let tooltip = ChartTooltip(title: ChartTooltip.time(time), rows: rows)
             tip.show(tooltip, in: self, at: CGPoint(x: x, y: plot.maxY), width: plot.width)

@@ -123,6 +123,7 @@ actor SystemSampler {
     private var cachedVolumes: [VolumeUsage] = []
     private var cachedDriveHealth = DriveHealth()
     private var cachedPower = PowerUsage()
+    private var cachedBatteryHealthPercent: Double?
 
     /// 硬件静态风扇参数缓存：风扇数、每台风扇最低/最高转速、模式键大小写
     private var reportedFanCount = 0
@@ -135,6 +136,7 @@ actor SystemSampler {
     private var lastPeripheralSample: TimeInterval?
     private var lastVolumeSample: TimeInterval?
     private var lastDriveHealthSample: TimeInterval?
+    private var lastBatteryHealthSample: TimeInterval?
     private var lastLiveThermalSample: TimeInterval?
 
     private let peripheralInterval: TimeInterval = 5
@@ -253,6 +255,17 @@ actor SystemSampler {
             lastDriveHealthSample = uptime
         }
 
+        if isPanelVisible, refreshPeripherals, cachedPower.batteryPercent != nil,
+           shouldRefresh(lastBatteryHealthSample, at: uptime, interval: cachedBatteryHealthPercent == nil ? 5 * 60 : 60 * 60) {
+            lastBatteryHealthSample = uptime
+            // 系统报告不能阻塞传感器采样和风扇控制，读取结果由下一次快照带出。
+            Task {
+                cachedBatteryHealthPercent = await Task.detached(priority: .utility) {
+                    Self.readBatteryHealth()
+                }.value
+            }
+        }
+        cachedPower.batteryHealthPercent = cachedPower.batteryPercent == nil ? nil : cachedBatteryHealthPercent
         cachedPower.reportedFanCount = reportedFanCount
         cachedPower.fanForceTestSet = fanForceTestSet
 
@@ -696,6 +709,31 @@ actor SystemSampler {
     /// 只认内置电池：接 UPS 时列表第一项可能是 UPS
     nonisolated static func internalBattery(in descriptions: [[String: Any]]) -> [String: Any]? {
         descriptions.first { ($0[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType }
+    }
+
+    private nonisolated static func readBatteryHealth() -> Double? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+        process.arguments = ["-json", "-timeout", "5", "SPPowerDataType"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? batteryHealthPercent(in: data) : nil
+    }
+
+    /// IOPS 的 Max Capacity 是当前电量的分母，不能拿来当电池健康度。
+    nonisolated static func batteryHealthPercent(in data: Data) -> Double? {
+        guard let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sections = report["SPPowerDataType"] as? [[String: Any]],
+              let battery = sections.first(where: { $0["_name"] as? String == "spbattery_information" }),
+              let health = battery["sppower_battery_health_info"] as? [String: Any],
+              let text = health["sppower_battery_health_maximum_capacity"] as? String, text.hasSuffix("%"),
+              let value = Double(text.dropLast().trimmingCharacters(in: .whitespaces)),
+              (1...100).contains(value) else { return nil }
+        return value
     }
 
     private func sampleThermals(

@@ -10,14 +10,14 @@ final class FanCurveSection {
     private(set) var selectedPointID: UUID?
     private var inspectedCurve: FanCurveProfile?
     private var inspectedPointID: UUID?
-    private let canvas = FanCurveCanvas(frame: NSRect(x: 0, y: 0, width: 572, height: 214))
+    private let canvas: FanCurveCanvas
     private let sourceRow = NSView(frame: NSRect(x: 0, y: 0, width: 572, height: 22))
     private let reading = SettingsLabel("", size: 11, color: FanitoSettingsTheme.secondaryText)
     private let pointTitle = SettingsLabel("", weight: .semibold)
     private let rpm = SettingsLabel("", size: 11, color: FanitoSettingsTheme.secondaryText)
     private let reset: FanitoFlatButton
-    private let temperature = FanPointValueField(title: FanitoLocalization.string("Temp"), unit: "°")
-    private let speed = FanPointValueField(title: FanitoLocalization.string("Speed"), unit: "%")
+    private let temperature: FanPointValueField
+    private let speed = FanPointValueField(title: FanitoLocalization.string("Speed"))
     private let plus = FanitoFlatButton("", compact: true, symbol: "plus") {}
     private let minus = FanitoFlatButton("", compact: true, symbol: "minus") {}
     private var curve: FanCurveProfile { controller.curve(for: presetID) }
@@ -26,11 +26,13 @@ final class FanCurveSection {
     var afterDrag: (() -> Void)?
 
     init(controller: FanController, presetID: CoolingPresetID, selected: UUID?,
-         sources: [(FanCurveSensor, String)], alertCelsius: Double?, menu: NSMenu?) {
+         sources: [(FanCurveSensor, String)], alertCelsius: Double?, unit: TemperatureUnit, menu: NSMenu?) {
         self.controller = controller
         self.presetID = presetID
         self.selectedPointID = selected
         self.alertCelsius = alertCelsius
+        canvas = FanCurveCanvas(frame: NSRect(x: 0, y: 0, width: 572, height: 214), unit: unit)
+        temperature = FanPointValueField(title: FanitoLocalization.string("Temp"), temperatureUnit: unit)
         let chart = NSView(frame: NSRect(x: 0, y: 0, width: 572, height: 250))
         chart.addSubview(canvas)
         reset = FanitoFlatButton(FanitoLocalization.string("Reset to Default")) { [weak chart] in
@@ -173,7 +175,7 @@ final class FanCurveSection {
             target = now.flatMap { FanCurveEditing.rpmText(forPercent: $0.percent, fans: controller.fans) }
         }
         let text = now.map { value in
-            let base = FanitoLocalization.format("Now %d° → %d%%", Int(value.celsius.rounded(.down)), Int(value.percent.rounded()))
+            let base = FanitoLocalization.format("Now %d° → %d%%", Int(canvas.unit.display(value.celsius).rounded(.down)), Int(value.percent.rounded()))
                 + (target.map { " · " + FanitoLocalization.format("Target %@", $0) } ?? "")
             return running ? base : FanitoLocalization.format("Estimated · %@", base)
         }
@@ -209,6 +211,7 @@ final class FanCurveSection {
 
 private final class FanPointValueField: NSView, NSTextFieldDelegate {
     var onCommit: ((UUID, Double) -> Void)?
+    private let temperatureUnit: TemperatureUnit?
     private let input = NSTextField()
     private let stepper = FanPointStepper()
     private var id: UUID?
@@ -217,7 +220,10 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
     private let fill: NSRect
     var isEditing: Bool { input.currentEditor() != nil }
 
-    init(title: String, unit: String) {
+    init(title: String, temperatureUnit: TemperatureUnit? = nil) {
+        self.temperatureUnit = temperatureUnit
+        let unit = temperatureUnit?.symbol ?? "%"
+        let accessibleTitle = temperatureUnit == nil ? title : title + " " + unit
         let label = SettingsLabel(title, size: 12, color: FanitoSettingsTheme.secondaryText)
         let suffix = SettingsLabel(unit, size: 12, color: FanitoSettingsTheme.secondaryText)
         fill = NSRect(x: label.frame.width + 6, y: 0, width: 37 + suffix.frame.width, height: 22)
@@ -231,7 +237,7 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
         input.font = .fanitoDigits(ofSize: 12, weight: .regular)
         input.frame = NSRect(x: fill.minX + 3, y: 3, width: 29, height: 16)
         input.delegate = self
-        input.setAccessibilityLabel(title)
+        input.setAccessibilityLabel(accessibleTitle)
         addSubview(input)
         suffix.setFrameOrigin(NSPoint(x: fill.minX + 31, y: (22 - suffix.frame.height) / 2))
         addSubview(suffix)
@@ -247,7 +253,7 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
         stepper.valueWraps = false
         stepper.target = self
         stepper.action = #selector(step)
-        stepper.setAccessibilityLabel(title)
+        stepper.setAccessibilityLabel(accessibleTitle)
         addSubview(stepper)
     }
 
@@ -263,8 +269,12 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
         guard self.id != id || self.value != value else { return }
         self.id = id
         self.value = value
-        input.stringValue = String(value)
-        stepper.setAccessibilityValue(value)
+        input.stringValue = String(displayed(value))
+        stepper.setAccessibilityValue(displayed(value))
+    }
+
+    private func displayed(_ value: Int) -> Int {
+        temperatureUnit?.rounded(Double(value)) ?? value
     }
 
     func controlTextDidEndEditing(_ obj: Notification) { commit(delta: 0) }
@@ -278,12 +288,14 @@ private final class FanPointValueField: NSView, NSTextFieldDelegate {
     private func commit(delta: Int) {
         guard let id else { return }
         let editor = input.currentEditor()
-        let typed = Int((editor?.string ?? input.stringValue).trimmingCharacters(in: .whitespaces)) ?? value
-        // 先夹紧再步进，避免粘贴 Int.max 后溢出。
-        let base = min(max(typed, range.lowerBound), range.upperBound)
+        let typed = Int((editor?.string ?? input.stringValue).trimmingCharacters(in: .whitespaces)) ?? displayed(value)
+        // 曲线只存整数摄氏度，华氏输入先吸附到可保存的点，再按曲线步进，避免连续点按时卡住。
+        let bounded = min(max(typed, displayed(range.lowerBound)), displayed(range.upperBound))
+        let base = temperatureUnit.map { Int($0.celsius(from: Double(bounded)).rounded()) } ?? bounded
         let next = min(max(base + delta, range.lowerBound), range.upperBound)
-        input.stringValue = String(next)
-        editor?.string = String(next)
+        let text = String(displayed(next))
+        input.stringValue = text
+        editor?.string = text
         if next != value { onCommit?(id, Double(next)) }
     }
 }

@@ -31,6 +31,25 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertNil(rotor.animation(forKey: "spin"))
     }
 
+    func testMenuBarFanKeepsItsRingStillWhenPlaybackChanges() throws {
+        let overlay = MenuBarFanOverlayView()
+        let placement = MenuBarFanPlacement(origin: 0, turnsPerSecond: 1.5)
+        overlay.update(placement, isPaused: false, surface: .activeMenuBar)
+        let housing = try XCTUnwrap(overlay.layer?.sublayers?.first?.mask as? CAShapeLayer)
+        let rotor = try XCTUnwrap(housing.sublayers?.first)
+        XCTAssertNotNil(housing.path)
+        XCTAssertNil(housing.animation(forKey: "spin"))
+        XCTAssertNotNil(rotor.animation(forKey: "spin"))
+        XCTAssertTrue(try XCTUnwrap(rotor.contents) as AnyObject === FanReadoutGraphic.rotorImage)
+        XCTAssertEqual(rotor.speed, 1.5)
+        overlay.update(placement, isPaused: true)
+        XCTAssertEqual(rotor.speed, 0)
+        overlay.update(placement, isPaused: false, surface: .inactiveMenuBar)
+        XCTAssertEqual(rotor.speed, 0)
+        XCTAssertEqual(rotor.timeOffset, 0)
+        XCTAssertTrue(try XCTUnwrap(SettingsSection.fans.icon).isTemplate)
+    }
+
     func testFanBarUsesActualRPMAndNeutralColorsInBothAppearances() throws {
         let card = FanReadoutCard(frame: NSRect(x: 0, y: 0, width: 172, height: FanReadoutCard.height))
         let fan = FanUsage(index: 0, name: "Fan", revolutionsPerMinute: 2000, minimumRPM: 1000, maximumRPM: 5000)
@@ -87,7 +106,7 @@ final class AppKitPanelTests: XCTestCase {
         let value = NumericLabel(font: .monospacedDigitSystemFont(ofSize: 24, weight: .semibold))
         let frame = NSRect(x: 180, y: 14, width: 94, height: 32)
         value.frame = frame
-        for text in ["85%", "100°C"] {
+        for text in ["85%", "100°C", "212°F"] {
             value.setNumericText(text, fit: false)
             XCTAssertEqual(value.frame, frame)
             XCTAssertLessThanOrEqual(value.intrinsicContentSize.height, frame.height)

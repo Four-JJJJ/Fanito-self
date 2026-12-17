@@ -2,59 +2,35 @@ import AppKit
 import Combine
 import QuartzCore
 
-/// 菜单栏项目的静态图标：黑色模板图，由系统按菜单栏前景色着色。
+/// 小尺寸模板共用面板的五叶轮廓，给圆框和轴心各留一圈空隙。
 enum MenuBarIcon {
     static let size = NSSize(width: 16, height: 16)
-    static let fanSymbol = "fanblades"
-
-    static func image(symbol: String) -> NSImage {
-        // 菜单栏保留实心四叶风扇，不用系统的线条符号
-        if symbol == fanSymbol { return fanImage }
-        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        guard let source = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration) else { return NSImage(size: size) }
-        let image = NSImage(size: size, flipped: false) { bounds in
-            let scale = min(bounds.width / source.size.width, bounds.height / source.size.height, 1)
-            let drawn = NSSize(width: source.size.width * scale, height: source.size.height * scale)
-            let rect = NSRect(x: bounds.midX - drawn.width / 2, y: bounds.midY - drawn.height / 2,
-                              width: drawn.width, height: drawn.height)
-            source.draw(in: rect)
-            NSColor.black.set()
-            rect.fill(using: .sourceIn)
-            return true
+    static let rotorRect = CGRect(x: 1, y: 1, width: 14, height: 14)
+    static let housing: CGPath = {
+        let path = CGMutablePath()
+        let bounds = CGRect(origin: .zero, size: size)
+        for inset: CGFloat in [0, 1.1, 6.5] {
+            path.addEllipse(in: bounds.insetBy(dx: inset, dy: inset))
         }
-        image.isTemplate = true
-        return image
-    }
-
-    private static let fanImage: NSImage = {
-        let image = NSImage(size: size, flipped: false) { bounds in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            FanBladesGraphic.drawTemplate(in: context, rect: bounds)
-            return true
-        }
-        image.isTemplate = true
-        return image
+        return path
     }()
 
-    static func cgImage(symbol: String, scale: CGFloat) -> CGImage? {
-        let image = image(symbol: symbol)
-        let context = CGContext(
-            data: nil,
-            width: Int(image.size.width * scale),
-            height: Int(image.size.height * scale),
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )
-        guard let context else { return nil }
-        context.scaleBy(x: scale, y: scale)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        image.draw(in: NSRect(origin: .zero, size: image.size))
-        NSGraphicsContext.restoreGraphicsState()
-        return context.makeImage()
+    static func fanImage(side: CGFloat) -> NSImage {
+        let rotor = FanReadoutGraphic.rotorImage
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { bounds in
+            guard let context = NSGraphicsContext.current?.cgContext, let rotor else { return false }
+            context.saveGState()
+            context.scaleBy(x: bounds.width / size.width, y: bounds.height / size.height)
+            context.setFillColor(gray: 0, alpha: 1)
+            context.addPath(housing)
+            context.fillPath(using: .evenOdd)
+            context.clip(to: rotorRect, mask: rotor)
+            context.fill(rotorRect)
+            context.restoreGState()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }
 
@@ -116,7 +92,6 @@ final class MenuBarMotionPlayback {
 }
 
 struct MenuBarFanPlacement: Equatable {
-    let symbol: String
     let origin: CGFloat
     let turnsPerSecond: Double
 }
@@ -179,18 +154,33 @@ final class MenuBarFanOverlayView: NSView {
     }
 }
 
-/// 背景色铺菜单栏前景色，用图标作蒙版；转动只改蒙版的旋转，转速交给图层时间。
+/// 圆框和轴心固定，只有蒙版里的叶片随转速旋转。
 private final class MenuBarFanLayer: CALayer {
     private let glyph = CALayer()
-    private var symbol: String?
-    private var scale: CGFloat = 0
+    private let housing = CAShapeLayer()
     private var runningTint: CGColor?
 
     override init() {
         super.init()
-        mask = glyph
-        glyph.contentsGravity = .resize
+        housing.frame = CGRect(origin: .zero, size: MenuBarIcon.size)
+        housing.path = MenuBarIcon.housing
+        housing.fillRule = .evenOdd
+        mask = housing
+        glyph.frame = MenuBarIcon.rotorRect
+        glyph.contents = FanReadoutGraphic.rotorImage
+        glyph.minificationFilter = .trilinear
+        housing.addSublayer(glyph)
         glyph.speed = 0
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        // 图层坐标向上，负角度才是屏幕上的顺时针
+        spin.toValue = -2 * Double.pi
+        spin.duration = 1
+        spin.repeatCount = .infinity
+        spin.isRemovedOnCompletion = false
+        // 明确以图层本地时间为起点
+        spin.beginTime = .leastNonzeroMagnitude
+        glyph.add(spin, forKey: "spin")
     }
 
     override init(layer: Any) {
@@ -208,12 +198,7 @@ private final class MenuBarFanLayer: CALayer {
         surface: MenuBarFanSurface
     ) {
         frame = CGRect(origin: CGPoint(x: placement.origin, y: 0), size: MenuBarIcon.size)
-        glyph.frame = bounds
         updateTint(tint, surface: surface)
-        if symbol != placement.symbol {
-            symbol = placement.symbol
-            self.scale = 0
-        }
         updateScale(scale)
         // 没焦点的菜单栏副本停在初始角度
         updatePlayback(turnsPerSecond: isPaused || surface == .inactiveMenuBar ? 0 : placement.turnsPerSecond,
@@ -242,22 +227,9 @@ private final class MenuBarFanLayer: CALayer {
     }
 
     func updateScale(_ scale: CGFloat) {
-        guard let symbol, self.scale != scale else { return }
-        self.scale = scale
+        guard housing.contentsScale != scale else { return }
+        housing.contentsScale = scale
         glyph.contentsScale = scale
-        glyph.contents = MenuBarIcon.cgImage(symbol: symbol, scale: scale)
-        if glyph.animation(forKey: "spin") == nil {
-            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-            spin.fromValue = 0
-            // 图层坐标向上，负角度才是屏幕上的顺时针
-            spin.toValue = -2 * Double.pi
-            spin.duration = 1
-            spin.repeatCount = .infinity
-            spin.isRemovedOnCompletion = false
-            // 明确以图层本地时间为起点
-            spin.beginTime = .leastNonzeroMagnitude
-            glyph.add(spin, forKey: "spin")
-        }
     }
 
     private func updatePlayback(turnsPerSecond: Double, parked: Bool) {

@@ -29,7 +29,7 @@
 ## Your first look
 
 1. Open the DMG from the [latest release](https://github.com/Seaony/Fanito/releases/latest), drag `Fanito.app` into Applications and launch it. Look in the menu bar. The Dock icon is off by default.
-2. Click Fanito and choose **10 min**, **30 min** or **1 h**. Follow the temperature lines and fan speed bars over the same period. Hover over either chart for readings or press **⌘R** to refresh.
+2. Click Fanito and choose **10 min**, **30 min** or **1 h**. Follow the temperature lines and fan speed bars over the same period. Hover over either chart for readings or press **⌘R** to refresh. Click the menu bar icon again or press **Esc** to close the panel.
 3. Click the gear or press **⌘,** to open **Settings → Display**. Pick one reading for the menu bar and choose an icon, a small graph or just the number.
 
 Monitoring works without the fan control service. Temperature, power and fan speed readings vary by Mac. See [how Fanito measures them](docs/DATA_SOURCE_AUDIT.md) (in Chinese).
@@ -39,12 +39,14 @@ Monitoring works without the fan control service. Temperature, power and fan spe
 | Where | What you can see |
 | --- | --- |
 | Menu bar | Fan speed, system power draw or the higher of the available CPU and GPU temperatures. On Macs with multiple fans, show the fastest, slowest or average speed. |
-| Panel | Compare CPU, GPU, SSD and battery temperatures. Drag the CPU, memory, GPU, network, storage and power blocks into place. Hide unused blocks in **Display**. |
+| Panel | Compare CPU, GPU, SSD and battery temperatures. Hover over the power diagram to see battery health (maximum capacity) and cycle count when available. Drag the CPU, memory, GPU, network, storage and power blocks into place. Hide unused blocks in **Display**. |
 | Notifications | In **Alerts**, set limits for CPU usage, CPU temperature, memory usage and startup disk usage. A reading must stay at or above its limit for 30 seconds. Sound and five-minute reminders are optional. |
 
 In **General**, choose light or dark mode, switch between English and Simplified Chinese, launch at login or set the refresh interval from 0.3 to 5 seconds. Fanito slows routine sampling when live views are closed.
 
-Settings use the macOS accent color. Each fan in the panel has five rounded blades that spin with its measured speed. The rim and hub stay still. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
+Settings use the macOS accent color. The menu bar and settings use a monochrome version of the five-blade fan. In the menu bar and panel, the blades spin with the measured fan speed. The rim and hub stay still. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
+
+In **General → Appearance → Temperature unit**, choose Celsius (default) or Fahrenheit. The menu bar, panel, fan curves and alerts update together. Switching units preserves the underlying fan and alert thresholds. Curve points use 1°C increments, so Fahrenheit entries snap to the nearest available value.
 
 In **General → Appearance → Font**, choose an installed text font for the menu bar reading, panel and settings pages. Choose **System font** to return to the default. macOS menus and dialogs keep their system font.
 

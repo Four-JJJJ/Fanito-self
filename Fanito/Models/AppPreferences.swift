@@ -9,6 +9,7 @@ enum PreferenceKey {
     static let menuBarFanValue = "menuBarFanValue"
     static let showDockIcon = "showDockIcon"
     static let launchAtLogin = "launchAtLogin"
+    nonisolated static let temperatureUnit = "temperatureUnit"
     static let samplingInterval = "samplingInterval"
     static let cpuAlertThreshold = "cpuAlertThreshold"
     static let memoryAlertThreshold = "memoryAlertThreshold"
@@ -34,6 +35,29 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var title: String { FanitoLocalization.string(rawValue.capitalized) }
+}
+
+/// 只在显示和编辑边界换算，采样、历史、调速曲线和提醒阈值始终用摄氏度。
+nonisolated enum TemperatureUnit: String, CaseIterable {
+    case celsius, fahrenheit
+
+    static var current: Self { read(from: .standard) }
+
+    static func read(from defaults: UserDefaults) -> Self {
+        defaults.string(forKey: PreferenceKey.temperatureUnit).flatMap(Self.init(rawValue:)) ?? .celsius
+    }
+
+    var symbol: String { self == .celsius ? "°C" : "°F" }
+
+    func display(_ celsius: Double) -> Double {
+        self == .celsius ? celsius : celsius * 9 / 5 + 32
+    }
+
+    func celsius(from value: Double) -> Double {
+        self == .celsius ? value : (value - 32) * 5 / 9
+    }
+
+    func rounded(_ celsius: Double) -> Int { Int(display(celsius).rounded()) }
 }
 
 /// 菜单栏风扇图标后面跟的数值：三选一

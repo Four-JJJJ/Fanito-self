@@ -1,6 +1,9 @@
 "English" = "英文";
 "Chinese" = "中文";
 "Language" = "语言";
+"Temperature unit" = "温度单位";
+"Celsius (°C)" = "摄氏度 (°C)";
+"Fahrenheit (°F)" = "华氏度 (°F)";
 "Changes the language across Fanito, the menu bar, and notifications." = "切换 Fanito、菜单栏和通知的显示语言。";
 
 "Summary" = "概览";
@@ -161,6 +164,7 @@
 "Power adapter" = "电源适配器";
 "Fan" = "风扇";
 "Fans" = "风扇";
+"Battery health" = "电池健康度";
 "Cycle count" = "循环次数";
 "Normal" = "正常";
 "Moderate" = "一般";

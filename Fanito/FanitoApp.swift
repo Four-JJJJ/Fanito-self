@@ -43,18 +43,17 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePanel(_ sender: NSStatusBarButton) {
+        if let panel, !panel.shouldPresent(for: NSApp.currentEvent) {
+            panel.dismiss()
+            return
+        }
         // 字体变化后，连同已测量的布局和图表标签一起更新。
         if panel?.fontFamily != FanitoFont.family {
-            panel?.dismiss()
             panel = FanitoPanel(monitor: monitor, fanController: fanController, updates: updates) { [weak self] in
                 self?.openSettings()
             }
         }
-        if let panel, panel.isVisible {
-            panel.dismiss()
-        } else {
-            panel?.present(from: sender)
-        }
+        panel?.present(from: sender)
     }
 
     @objc private func openSettings() {

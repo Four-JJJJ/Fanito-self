@@ -19,7 +19,7 @@ enum SettingsSection: String, CaseIterable {
 
     var icon: NSImage? {
         switch self {
-        case .fans: NSImage(named: "FanBlades")
+        case .fans: MenuBarIcon.fanImage(side: 20)
         case .display: NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
         case .alerts: NSImage(systemSymbolName: "bell", accessibilityDescription: nil)
         case .general: NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)

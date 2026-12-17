@@ -62,13 +62,15 @@ final class FanCurveCanvas: NSView {
     private var dragging: FanCurvePoint?
     var isDragging: Bool { dragging != nil }
     private var grabOffset = CGPoint.zero
+    let unit: TemperatureUnit
     private let minC = FanCurveProfile.minimumCelsius
     private let maxC = FanCurveProfile.maximumCelsius
     private var plot: CGRect {
         CGRect(x: 34, y: 8, width: bounds.width - 42, height: bounds.height - 32)
     }
 
-    override init(frame: NSRect) {
+    init(frame: NSRect, unit: TemperatureUnit) {
+        self.unit = unit
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -123,7 +125,7 @@ final class FanCurveCanvas: NSView {
             guard let handle = handles[point.id] else { continue }
             let center = position(point.celsius, point.percent)
             handle.setFrameOrigin(CGPoint(x: center.x - 14, y: center.y - 14))
-            handle.toolTip = "\(Int(point.celsius.rounded()))°, \(Int(point.percent.rounded()))%"
+            handle.toolTip = "\(unit.rounded(point.celsius))\(unit.symbol), \(Int(point.percent.rounded()))%"
             handle.setAccessibilityLabel(FanitoLocalization.format("Control point %d", index + 1))
             handle.setAccessibilityValue(handle.toolTip)
             handle.setAccessibilitySelected(selectedID == point.id)
@@ -147,7 +149,9 @@ final class FanCurveCanvas: NSView {
                 .foregroundColor: color
             ])
             let size = value.size()
-            let origin = CGPoint(x: x - (trailing ? size.width : size.width / 2), y: y - size.height / 2)
+            let left = x - (trailing ? size.width : size.width / 2)
+            let right = bounds.maxX - size.width - (capsule ? 8 : 0)
+            let origin = CGPoint(x: min(left, right), y: y - size.height / 2)
             if capsule {
                 let rect = CGRect(x: origin.x - 8, y: y - 10, width: size.width + 16, height: 20)
                 let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
@@ -165,7 +169,7 @@ final class FanCurveCanvas: NSView {
             theme.error.opacity(0.1).setFill()
             CGRect(x: x, y: plot.minY, width: plot.maxX - x, height: plot.height).fill()
             vertical(x, color: theme.error.opacity(0.7))
-            label(FanitoLocalization.format("CPU alert %d°", Int(alertCelsius.rounded())),
+            label(FanitoLocalization.format("CPU alert %d°", unit.rounded(alertCelsius)),
                   x: (x + plot.maxX) / 2, y: plot.maxY - 10, color: theme.error)
         }
         let grid = NSBezierPath()
@@ -179,7 +183,7 @@ final class FanCurveCanvas: NSView {
             let x = position(Double(celsius), 0).x
             grid.move(to: CGPoint(x: x, y: plot.minY))
             grid.line(to: CGPoint(x: x, y: plot.maxY))
-            label("\(celsius)°", x: x, y: plot.maxY + 13, color: theme.secondaryText)
+            label("\(unit.rounded(Double(celsius)))°", x: x, y: plot.maxY + 13, color: theme.secondaryText)
         }
         theme.separator.setStroke()
         grid.stroke()
@@ -209,7 +213,7 @@ final class FanCurveCanvas: NSView {
         }
         if let dragging {
             let center = position(dragging.celsius, dragging.percent)
-            label("\(Int(dragging.celsius.rounded()))° · \(Int(dragging.percent.rounded()))%",
+            label("\(unit.rounded(dragging.celsius))\(unit.symbol) · \(Int(dragging.percent.rounded()))%",
                   x: min(max(center.x, plot.minX + 30), plot.maxX - 30),
                   y: center.y + (dragging.percent > 85 ? 22 : -22), color: theme.primaryText, capsule: true)
         }

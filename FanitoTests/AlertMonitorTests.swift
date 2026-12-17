@@ -90,6 +90,27 @@ final class AlertMonitorTests: XCTestCase {
         XCTAssertTrue(requests.contains { $0.content.body.contains("67°C") })
     }
 
+    func testTemperatureUnitChangeKeepsCelsiusThresholdAndSustainWindow() {
+        defaults.set(85, forKey: PreferenceKey.temperatureAlertThreshold)
+        var requests: [UNNotificationRequest] = []
+        let monitor = AlertMonitor(defaults: defaults) { requests.append($0) }
+        var sample = SystemSnapshot()
+        sample.power.cpuTemperatureCelsius = 85
+        monitor.evaluateTemperature(sample, now: 0)
+        defaults.set(TemperatureUnit.fahrenheit.rawValue, forKey: PreferenceKey.temperatureUnit)
+        sample.power.cpuTemperatureCelsius = 87.7
+        monitor.evaluateTemperature(sample, now: 30)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests.first?.content.body.contains("189°F") == true)
+        XCTAssertTrue(requests.first?.content.body.contains("185°F") == true)
+        XCTAssertEqual(defaults.double(forKey: PreferenceKey.temperatureAlertThreshold), 85)
+
+        defaults.set(TemperatureUnit.celsius.rawValue, forKey: PreferenceKey.temperatureUnit)
+        monitor.evaluateTemperature(sample, now: 31)
+        monitor.evaluateTemperature(sample, now: 61)
+        XCTAssertEqual(requests.count, 1)
+    }
+
     func testDisablingAndReenablingStartsNewSustainInterval() {
         var notifications: [String] = []
         let monitor = AlertMonitor(defaults: defaults) { notifications.append($0.identifier) }

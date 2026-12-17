@@ -214,7 +214,7 @@ final class FanControlSection: NSView {
         case .preset(let id):
             if controller.activeMode == controller.mode || applying {
                 let source = controller.curve(for: id).sensor.title
-                let temperature = controller.controlTemperature.map(PanelFormat.degrees) ?? "—"
+                let temperature = controller.controlTemperature.map { PanelFormat.degrees($0, unit: .current, showUnit: true) } ?? "—"
                 text = FanitoLocalization.format("Adjusting by %@ at %@", source, temperature)
                 highlight = temperature
                 let rpms = values.compactMap { $0.map(PanelFormat.rpm) }

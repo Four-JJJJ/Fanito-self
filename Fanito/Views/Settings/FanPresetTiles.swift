@@ -97,7 +97,7 @@ private final class FanPresetTile: SettingsButton {
             )
             let summary = FanitoLocalization.format(
                 "Max %d%% · from %d°", Int(preset.curve.peakPercent.rounded()),
-                Int((preset.curve.startCelsius ?? FanCurveProfile.minimumCelsius).rounded())
+                TemperatureUnit.current.rounded(preset.curve.startCelsius ?? FanCurveProfile.minimumCelsius)
             ) as NSString
             let font = NSFont.fanitoDigits(ofSize: 11, weight: .regular)
             let scale = max(0.85, min(1, (bounds.width - 16) / summary.size(withAttributes: [.font: font]).width))

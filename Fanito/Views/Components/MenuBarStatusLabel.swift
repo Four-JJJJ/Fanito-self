@@ -13,6 +13,7 @@ final class MenuBarStatusLabel {
         let style = UserDefaults.standard.string(forKey: PreferenceKey.menuBarStyle).flatMap(MenuBarDisplayStyle.init) ?? .iconValue
         let fan = UserDefaults.standard.string(forKey: PreferenceKey.menuBarFanValue).flatMap(MenuBarFanValue.init) ?? .fastest
         let language = FanitoLocalization.currentLanguage
+        let temperatureUnit = TemperatureUnit.current
         let fontFamily = FanitoFont.family
     }
     private var preferences = Preferences()
@@ -50,7 +51,7 @@ final class MenuBarStatusLabel {
     private func refresh() {
         let next = MenuBarStrip.Item(
             preferences.value, style: preferences.style, fanValue: preferences.fan,
-            monitor: monitor, language: preferences.language
+            monitor: monitor, language: preferences.language, temperatureUnit: preferences.temperatureUnit
         )
         let previous = item
         item = next
@@ -89,12 +90,13 @@ final class MenuBarStrip: NSImageView {
 
         init(
             _ shown: MenuBarValue, style: MenuBarDisplayStyle, fanValue: MenuBarFanValue,
-            monitor: SystemMonitor, language: AppLanguage
+            monitor: SystemMonitor, language: AppLanguage, temperatureUnit: TemperatureUnit = .current
         ) {
             let snapshot = monitor.snapshot
             let fanRPM = fanValue.rpm(of: snapshot.power.fans)
             name = shown.title(language: language)
-            value = Self.text(shown, snapshot: snapshot, fanRPM: fanRPM, showsUnit: style == .value)
+            value = Self.text(shown, snapshot: snapshot, fanRPM: fanRPM, showsUnit: style == .value,
+                              temperatureUnit: temperatureUnit)
             self.style = style
             graph = style.showsGraph ? Self.history(shown, fanValue: fanValue, monitor: monitor) : []
             fanTurnsPerSecond = style.showsIcon ? MenuBarFanSpeed.turnsPerSecond(rpm: fanRPM ?? 0) : nil
@@ -102,7 +104,7 @@ final class MenuBarStrip: NSImageView {
 
         var accessibilityLabel: String { "\(name) \(value)" }
         var fanPlacement: MenuBarFanPlacement? {
-            fanTurnsPerSecond.map { MenuBarFanPlacement(symbol: MenuBarIcon.fanSymbol, origin: 0, turnsPerSecond: $0) }
+            fanTurnsPerSecond.map { MenuBarFanPlacement(origin: 0, turnsPerSecond: $0) }
         }
 
         func hasSameImage(as other: Item?) -> Bool {
@@ -110,12 +112,13 @@ final class MenuBarStrip: NSImageView {
         }
 
         /// 转速只在「只显示数值」时带上 rpm，其余有图标或图表说明是什么
-        static func text(_ shown: MenuBarValue, snapshot: SystemSnapshot, fanRPM: Double?, showsUnit: Bool) -> String {
+        static func text(_ shown: MenuBarValue, snapshot: SystemSnapshot, fanRPM: Double?,
+                         showsUnit: Bool, temperatureUnit: TemperatureUnit) -> String {
             switch shown {
             case .fanSpeed: fanRPM.map { "\(Int($0.rounded()))" + (showsUnit ? " rpm" : "") } ?? "—"
             case .power: snapshot.power.systemLoadWatts.map { "\(Int($0.rounded())) W" } ?? "—"
             case .temperature: hotterChip(snapshot.power.cpuTemperatureCelsius, snapshot.power.gpuTemperatureCelsius)
-                .map { "\(Int($0.rounded()))°" } ?? "—"
+                .map { PanelFormat.degrees($0, unit: temperatureUnit, showUnit: true) } ?? "—"
             }
         }
 
@@ -223,7 +226,7 @@ private struct MenuBarGraphRenderer {
                     width: Self.graphSize.width, height: Self.graphSize.height
                 ))
             } else if showsIcon, includesFanIcon {
-                let icon = MenuBarIcon.image(symbol: MenuBarIcon.fanSymbol)
+                let icon = MenuBarIcon.fanImage(side: MenuBarIcon.size.width)
                 icon.draw(in: NSRect(x: 0, y: bounds.midY - icon.size.height / 2,
                                      width: icon.size.width, height: icon.size.height))
             }

@@ -91,7 +91,7 @@ final class SystemSection: NSView, NSDraggingSource {
         let height = SystemBlockView.height
         let width = (bounds.width + 24 - spacing) / 2
         let rows = (visible.count + 1) / 2
-        let totalHeight = CGFloat(rows) * (height + spacing)
+        let totalHeight = CGFloat(rows) * height + CGFloat(max(0, rows - 1)) * spacing
         if frame.height != totalHeight { setFrameSize(NSSize(width: bounds.width, height: totalHeight)) }
         for (id, block) in blocks {
             guard let index = visible.firstIndex(of: id) else {
@@ -101,7 +101,7 @@ final class SystemSection: NSView, NSDraggingSource {
             block.isHidden = false
             block.ghost = id == dragging
             let next = NSRect(x: CGFloat(index % 2) * (width + spacing) - 12,
-                              y: CGFloat(index / 2) * (height + spacing) + spacing, width: width, height: height)
+                              y: CGFloat(index / 2) * (height + spacing), width: width, height: height)
             guard next != block.frame else { continue }
             let origin = block.layer?.presentation()?.frame.origin ?? block.frame.origin
             block.frame = next

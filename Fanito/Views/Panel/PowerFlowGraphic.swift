@@ -180,8 +180,8 @@ final class PowerFlowGraphic: NSView {
         value.map { String(format: "%.0f W", $0) } ?? "—"
     }
 
-    /// 浮层：充电状态、插头 / 整机 / 电池各多少瓦、电量、剩余时间、循环次数；指到的那段加亮
-    private func powerTooltip(_ power: PowerUsage, emphasized: Int) -> ChartTooltip {
+    /// 指到的功率项加亮，电池信息仅在内置电池可用时显示。
+    func powerTooltip(_ power: PowerUsage, emphasized: Int) -> ChartTooltip {
         let draw = ChartTooltip.Row(name: FanitoLocalization.string("Power draw"), value: Self.watts(power.systemLoadWatts),
                                     isEmphasized: emphasized == 1)
         guard let percent = power.batteryPercent else {
@@ -209,6 +209,9 @@ final class PowerFlowGraphic: NSView {
         if !power.isExternalPowerConnected, let minutes = power.timeRemainingMinutes {
             rows.append(.init(name: FanitoLocalization.string("Time remaining"),
                               value: FanitoLocalization.format("%d h %d min", minutes / 60, minutes % 60)))
+        }
+        if let health = power.batteryHealthPercent {
+            rows.append(.init(name: FanitoLocalization.string("Battery health"), value: PanelFormat.percent(health)))
         }
         if let cycles = power.cycleCount {
             rows.append(.init(name: FanitoLocalization.string("Cycle count"), value: String(cycles)))

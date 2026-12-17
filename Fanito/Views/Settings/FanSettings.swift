@@ -17,6 +17,7 @@ final class FanSettings: SettingsPage {
         var sensor: FanCurveSensor
         var sources: [String]
         var alertCelsius: Double?
+        var temperatureUnit: TemperatureUnit
         var duration: AutomaticRestoreDuration
         var launch: FanLaunchBehavior
     }
@@ -47,6 +48,7 @@ final class FanSettings: SettingsPage {
             presetIDs: presets.map(\.id), presetTitles: presets.map(\.title), running: fanController.activeMode,
             editing: editingID, sensor: sensor,
             sources: sources.map { $0.1 }, alertCelsius: editor?.isEditingValue == true ? displayed?.alertCelsius : alertCelsius,
+            temperatureUnit: TemperatureUnit.current,
             duration: fanController.automaticRestoreDuration, launch: fanController.launchBehavior
         )
         if displayed != state {
@@ -57,7 +59,8 @@ final class FanSettings: SettingsPage {
                 return
             }
             let editor: FanCurveSection
-            if let existing = self.editor, displayed?.editing == editingID, displayed?.alertCelsius == state.alertCelsius {
+            if let existing = self.editor, displayed?.editing == editingID,
+               displayed?.alertCelsius == state.alertCelsius, displayed?.temperatureUnit == state.temperatureUnit {
                 // 传感器临时缺失只改变来源菜单，不能让未输完的转速失焦并提前下发。
                 if displayed?.sources != state.sources || displayed?.sensor != sensor { existing.updateSources(sources) }
                 editor = existing
@@ -65,7 +68,7 @@ final class FanSettings: SettingsPage {
                 let selected = displayed?.editing == editingID ? self.editor?.selectedPointID : nil
                 editor = FanCurveSection(
                     controller: fanController, presetID: editingID, selected: selected,
-                    sources: sources, alertCelsius: state.alertCelsius, menu: presetMenu(for: editingID)
+                    sources: sources, alertCelsius: state.alertCelsius, unit: state.temperatureUnit, menu: presetMenu(for: editingID)
                 )
                 self.editor = editor
             }

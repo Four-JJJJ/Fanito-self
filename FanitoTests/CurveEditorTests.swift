@@ -51,6 +51,41 @@ final class CurveEditorTests: XCTestCase {
         }
     }
 
+    func testFahrenheitEditorUsesWholeCelsiusStepsAndKeepsNeighbourSpacing() throws {
+        let controller = page.fanController
+        let original = controller.curve(for: .fallback)
+        let editor = FanCurveSection(
+            controller: controller, presetID: .fallback, selected: nil, sources: [(.maxChip, "CPU / GPU")],
+            alertCelsius: 80, unit: .fahrenheit, menu: nil
+        )
+        editor.refresh()
+        let input = try XCTUnwrap(descendants(NSTextField.self, in: editor.section).first {
+            $0.isEditable && $0.accessibilityLabel()?.contains("°F") == true
+        })
+        let canvas = try XCTUnwrap(descendants(FanCurveCanvas.self, in: editor.section).first)
+        let handle = try XCTUnwrap(canvas.subviews.min { $0.frame.midX < $1.frame.midX })
+        XCTAssertEqual(input.stringValue, "104")
+        XCTAssertEqual(handle.toolTip, "104°F, 0%")
+        XCTAssertEqual(controller.curve(for: .fallback), original)
+
+        func enter(_ text: String) {
+            input.stringValue = text
+            input.delegate?.controlTextDidEndEditing?(Notification(name: NSControl.textDidEndEditingNotification, object: input))
+        }
+        enter("105")
+        XCTAssertEqual(controller.curve(for: .fallback).points.first?.celsius, 41)
+        XCTAssertEqual(input.stringValue, "106")
+        let stepper = try XCTUnwrap(input.superview?.subviews.compactMap { $0 as? NSStepper }.first)
+        stepper.integerValue = 1
+        XCTAssertTrue(stepper.sendAction(stepper.action, to: stepper.target))
+        XCTAssertEqual(controller.curve(for: .fallback).points.first?.celsius, 42)
+        XCTAssertEqual(input.stringValue, "108")
+        enter(String(Int.max))
+        XCTAssertEqual(controller.curve(for: .fallback).points.first?.celsius, 54)
+        XCTAssertEqual(input.stringValue, "129")
+        XCTAssertEqual(controller.curve(for: .fallback).points.dropFirst(), original.points.dropFirst())
+    }
+
     func testSensorRefreshDoesNotSubmitPartialSpeedBeforePresetSwitch() throws {
         let controller = page.fanController
         let original = controller.curve(for: .fallback)

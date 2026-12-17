@@ -27,6 +27,7 @@
 | --- | --- | --- | --- |
 | 电量、充电状态、剩余时间 | [IOKit Power Sources](https://developer.apple.com/documentation/iokit/kiopscurrentcapacitykey) | A/D | 只取类型为内置电池（`kIOPSInternalBatteryType`）的电源，接 UPS 时不会把 UPS 当电池；没有内置电池就不显示电量。用其当前容量和最大容量计算百分比。剩余时间为负时按未知处理。 |
 | 外接电源、循环次数 | `AppleSmartBattery` 的 `ExternalConnected`、`CycleCount` | C | 取决于硬件提供的属性。没有内置电池的 Mac 视为一直接着电。 |
+| 电池健康度 | `system_profiler -json -timeout 5 SPPowerDataType` 的 `sppower_battery_health_maximum_capacity` | C | 电源悬浮提示显示系统报告的最大容量百分比。仅在实时显示读数且有内置电池时后台查询，正常每小时刷新一次。系统未提供有效百分比时隐藏该行，至少 5 分钟后再试，不用满充容量与设计容量的比值估算。 |
 | 整机功耗、适配器输入功率 | `PowerTelemetryData` 的 `SystemLoad`、`SystemPowerIn`；没有 `SystemLoad` 时读 SMC 的 `PSTR` | C/D | 遥测值从毫瓦换算为瓦，笔记本优先用它。`PSTR`（Mac mini、Mac Studio、iMac、Mac Pro 等没有电池遥测的机型）按类型解码：`flt`、整数、`ioft`（48.16 定点）以及位数能对上 16 位的 `spXY`、`fpXY`，只接受 0.5–500 W 的值，其余按读不到处理。菜单栏的功耗取整机负载。适配器输入功率仍只来自电池遥测。 |
 | 电池功率 | `Voltage`、`InstantAmperage` | C/D | 电压和电流分别换算为伏和安后相乘，正数表示电池充电，负数表示电池供电。 |
 | 电池温度 | `AppleSmartBattery.Temperature` 或电池包、电池的 `BatteryData.Temperature` | C/D | 原始值除以 100 得摄氏度。 |

@@ -140,8 +140,7 @@ final class AlertMonitor {
             titleKey: "CPU temperature is high",
             value: snapshot.power.cpuTemperatureCelsius,
             threshold: temperatureThreshold,
-            now: now,
-            unit: "°C"
+            now: now
         )
     }
 
@@ -150,8 +149,7 @@ final class AlertMonitor {
         titleKey: String,
         value: Double?,
         threshold: Double,
-        now: TimeInterval,
-        unit: String = "%"
+        now: TimeInterval
     ) {
         guard let value, value >= threshold else {
             reset(id)
@@ -167,14 +165,19 @@ final class AlertMonitor {
         if let last = lastNotification[id], !repeatAlerts || now - last < 300 { return }
         lastNotification[id] = now
 
+        // 只在生成文案时换算，触发条件和计时始终按摄氏度判断。
+        let temperatureUnit = id == "temperature" ? TemperatureUnit.read(from: defaults) : nil
+        let unit = temperatureUnit?.symbol ?? "%"
+        let reading = temperatureUnit?.display(value) ?? value
+        let limit = temperatureUnit?.display(threshold) ?? threshold
         let content = UNMutableNotificationContent()
         content.title = FanitoLocalization.string(titleKey)
         content.body = FanitoLocalization.format(
             "Now at %@%@; the configured threshold is %@%@.",
             // 向下取整，和设置里的「现在」一致
-            String(Int(value.rounded(.down))),
+            String(Int(reading.rounded(.down))),
             unit,
-            String(Int(threshold.rounded())),
+            String(Int(limit.rounded())),
             unit
         )
         if alertSounds {
