@@ -44,7 +44,7 @@ Monitoring works without the fan control service. Temperature, power and fan spe
 
 In **General**, choose light or dark mode, switch between English and Simplified Chinese, launch at login or set the refresh interval from 0.3 to 5 seconds. Fanito slows routine sampling when live views are closed.
 
-Settings use the macOS accent color. The menu bar and settings use a monochrome version of the five-blade fan. In the menu bar and panel, the blades spin with the measured fan speed. The rim and hub stay still. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
+Settings use the macOS accent color. The menu bar and settings use a monochrome five-blade fan without a rim. Only the fans next to the panel’s RPM readings have a rim. In the menu bar and panel, the blades spin with the measured fan speed while the hub stays still. Fan speed bars appear soft white in dark mode and dark gray in light mode. The fill shows measured speed. In Manual mode, the vertical marker shows the target.
 
 In **General → Appearance → Temperature unit**, choose Celsius (default) or Fahrenheit. The menu bar, panel, fan curves and alerts update together. Switching units preserves the underlying fan and alert thresholds. Curve points use 1°C increments, so Fahrenheit entries snap to the nearest available value.
 

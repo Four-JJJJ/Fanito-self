@@ -9,12 +9,13 @@ final class FanitoPanel: NSPanel {
     private var anchor = NSPoint.zero
     private var available = NSRect.zero
     private var outsideClick: Any?
-    private var dismissedAt: TimeInterval?
+    private let isPointerOverStatusItem: () -> Bool
 
     override var canBecomeKey: Bool { true }
 
     init(monitor: SystemMonitor, fanController: FanController, updates: UpdateController,
-         openSettings: @escaping () -> Void) {
+         isPointerOverStatusItem: @escaping () -> Bool, openSettings: @escaping () -> Void) {
+        self.isPointerOverStatusItem = isPointerOverStatusItem
         self.monitor = monitor
         content = ContentView(monitor: monitor, fanController: fanController, updates: updates, openSettings: openSettings)
         super.init(contentRect: content.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -68,13 +69,6 @@ final class FanitoPanel: NSPanel {
         return NSRect(x: x, y: max(visible.minY, top - height), width: 400, height: height)
     }
 
-    func shouldPresent(for event: NSEvent?) -> Bool {
-        guard !monitor.isPanelVisible else { return false }
-        // 菜单栏按下时，失焦或外部点击可能先收起面板。同一次按下不能再把它打开。
-        guard let dismissedAt, let event, event.type == .leftMouseDown || event.type == .rightMouseDown else { return true }
-        return event.timestamp > dismissedAt
-    }
-
     func present(from button: NSStatusBarButton) {
         guard let host = button.window else { return }
         let rect = host.convertToScreen(button.convert(button.bounds, to: nil))
@@ -90,26 +84,33 @@ final class FanitoPanel: NSPanel {
         makeKeyAndOrderFront(nil)
         // 在全屏空间中面板可能没有键盘焦点，点到别的应用时也要收起。
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
-            [weak self] _ in self?.dismiss()
+            [weak self] _ in self?.dismissIfOutsideStatusItem()
         }
     }
 
     @objc private func visibilityChanged() {
-        if !isKeyWindow && !occlusionState.contains(.visible) { dismiss() }
+        if !isKeyWindow && !occlusionState.contains(.visible) { dismissIfOutsideStatusItem() }
     }
 
-    func dismiss() {
-        guard monitor.isPanelVisible else { return }
-        dismissedAt = ProcessInfo.processInfo.systemUptime
+    // 失焦和外部点击可能先于按钮 action 到达，点在菜单栏按钮上时只由按钮切换。
+    private func dismissIfOutsideStatusItem() {
+        guard monitor.isPanelVisible, !isPointerOverStatusItem() else { return }
+        dismiss()
+    }
+
+    @discardableResult
+    func dismiss() -> Bool {
+        guard monitor.isPanelVisible else { return false }
         if let outsideClick { NSEvent.removeMonitor(outsideClick); self.outsideClick = nil }
         monitor.setPanelVisible(false)
         content.stop()
         orderOut(nil)
+        return true
     }
 
     override func resignKey() {
         super.resignKey()
-        dismiss()
+        dismissIfOutsideStatusItem()
     }
 
     override func cancelOperation(_ sender: Any?) { dismiss() }

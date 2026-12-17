@@ -93,7 +93,8 @@ final class SystemMonitorTests: XCTestCase {
         start(ScriptedSampler([sample(0)]))
         let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
         let panel = FanitoPanel(monitor: monitor, fanController: controller,
-                                updates: UpdateController(bundle: Bundle(for: Self.self)), openSettings: {})
+                                updates: UpdateController(bundle: Bundle(for: Self.self)),
+                                isPointerOverStatusItem: { false }, openSettings: {})
         let root = try XCTUnwrap(panel.contentView)
         let glass = try XCTUnwrap(root.subviews.compactMap { $0 as? NSGlassEffectView }.first)
         let layer = try XCTUnwrap(root.layer)

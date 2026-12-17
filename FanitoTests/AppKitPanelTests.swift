@@ -31,14 +31,16 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertNil(rotor.animation(forKey: "spin"))
     }
 
-    func testMenuBarFanKeepsItsRingStillWhenPlaybackChanges() throws {
+    func testMenuBarFanHasNoRingAndKeepsHubStill() throws {
         let overlay = MenuBarFanOverlayView()
         let placement = MenuBarFanPlacement(origin: 0, turnsPerSecond: 1.5)
         overlay.update(placement, isPaused: false, surface: .activeMenuBar)
-        let housing = try XCTUnwrap(overlay.layer?.sublayers?.first?.mask as? CAShapeLayer)
-        let rotor = try XCTUnwrap(housing.sublayers?.first)
-        XCTAssertNotNil(housing.path)
-        XCTAssertNil(housing.animation(forKey: "spin"))
+        let hub = try XCTUnwrap(overlay.layer?.sublayers?.first?.mask as? CAShapeLayer)
+        let rotor = try XCTUnwrap(hub.sublayers?.first)
+        let outline = try XCTUnwrap(hub.path)
+        XCTAssertTrue(outline.contains(CGPoint(x: 8, y: 8), using: .evenOdd))
+        XCTAssertFalse(outline.contains(CGPoint(x: 8, y: 0.5), using: .evenOdd))
+        XCTAssertNil(hub.animation(forKey: "spin"))
         XCTAssertNotNil(rotor.animation(forKey: "spin"))
         XCTAssertTrue(try XCTUnwrap(rotor.contents) as AnyObject === FanReadoutGraphic.rotorImage)
         XCTAssertEqual(rotor.speed, 1.5)
@@ -47,7 +49,7 @@ final class AppKitPanelTests: XCTestCase {
         overlay.update(placement, isPaused: false, surface: .inactiveMenuBar)
         XCTAssertEqual(rotor.speed, 0)
         XCTAssertEqual(rotor.timeOffset, 0)
-        XCTAssertTrue(try XCTUnwrap(SettingsSection.fans.icon).isTemplate)
+        XCTAssertNotNil(SettingsSection.fans.icon?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular)))
     }
 
     func testFanBarUsesActualRPMAndNeutralColorsInBothAppearances() throws {

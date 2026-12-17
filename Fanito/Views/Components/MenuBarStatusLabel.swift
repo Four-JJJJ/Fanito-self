@@ -68,6 +68,13 @@ final class MenuBarStatusLabel {
         }
     }
 
+    var isPointerOverStatusItem: Bool {
+        let pointer = NSEvent.mouseLocation
+        return MenuBarStatusOverlays.roots(for: button).contains { root in
+            root.window?.frame.contains(pointer) == true
+        }
+    }
+
     private func updateOverlays(isPaused: Bool) {
         guard let placement = item?.fanPlacement else {
             overlays.removeAll()
@@ -298,15 +305,20 @@ private final class MenuBarStatusOverlays {
         views.removeAll()
     }
 
-    private func attach(button: NSStatusBarButton, placement: MenuBarFanPlacement, isPaused: Bool) {
-        guard let primary = button.window, let size = button.image?.size else { return }
-
-        // AppKit 为其他屏幕建立同类状态栏窗口。只给当前有屏幕的窗口挂图层。
-        let roots: [NSView] = [button] + NSApp.windows.compactMap { window in
+    // 仅显示数值时也有副屏按钮，不能依赖动画图层判断点击区域。
+    static func roots(for button: NSStatusBarButton) -> [NSView] {
+        guard let primary = button.window else { return [] }
+        return [button] + NSApp.windows.compactMap { window in
             guard window !== primary, type(of: window) == type(of: primary),
                   window.isVisible, window.screen != nil else { return nil }
             return window.contentView
         }
+    }
+
+    private func attach(button: NSStatusBarButton, placement: MenuBarFanPlacement, isPaused: Bool) {
+        guard let primary = button.window, let size = button.image?.size else { return }
+
+        let roots = Self.roots(for: button)
         let active = Set(roots.map(ObjectIdentifier.init))
         for key in views.keys where !active.contains(key) {
             views.removeValue(forKey: key)?.removeFromSuperview()

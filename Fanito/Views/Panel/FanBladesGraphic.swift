@@ -6,8 +6,8 @@ final class FanReadoutGraphic: NSView {
     static let rotorImage = NSImage(named: "FanRotor")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     private let rotor = CALayer()
 
-    init(size: CGFloat = 34) {
-        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 34, height: 34))
         wantsLayer = true
         setAccessibilityElement(false)
         let housing = CALayer()

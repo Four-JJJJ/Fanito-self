@@ -2,18 +2,11 @@ import AppKit
 import Combine
 import QuartzCore
 
-/// 小尺寸模板共用面板的五叶轮廓，给圆框和轴心各留一圈空隙。
+/// 菜单栏和静态预览共用面板的五叶轮廓，只保留轴心。
 enum MenuBarIcon {
     static let size = NSSize(width: 16, height: 16)
-    static let rotorRect = CGRect(x: 1, y: 1, width: 14, height: 14)
-    static let housing: CGPath = {
-        let path = CGMutablePath()
-        let bounds = CGRect(origin: .zero, size: size)
-        for inset: CGFloat in [0, 1.1, 6.5] {
-            path.addEllipse(in: bounds.insetBy(dx: inset, dy: inset))
-        }
-        return path
-    }()
+    static let rotorRect = CGRect(origin: .zero, size: size)
+    static let hub = CGPath(ellipseIn: rotorRect.insetBy(dx: 6.5, dy: 6.5), transform: nil)
 
     static func fanImage(side: CGFloat) -> NSImage {
         let rotor = FanReadoutGraphic.rotorImage
@@ -22,8 +15,8 @@ enum MenuBarIcon {
             context.saveGState()
             context.scaleBy(x: bounds.width / size.width, y: bounds.height / size.height)
             context.setFillColor(gray: 0, alpha: 1)
-            context.addPath(housing)
-            context.fillPath(using: .evenOdd)
+            context.addPath(hub)
+            context.fillPath()
             context.clip(to: rotorRect, mask: rotor)
             context.fill(rotorRect)
             context.restoreGState()
@@ -154,22 +147,21 @@ final class MenuBarFanOverlayView: NSView {
     }
 }
 
-/// 圆框和轴心固定，只有蒙版里的叶片随转速旋转。
+/// 轴心固定，只有蒙版里的叶片随转速旋转。
 private final class MenuBarFanLayer: CALayer {
     private let glyph = CALayer()
-    private let housing = CAShapeLayer()
+    private let hub = CAShapeLayer()
     private var runningTint: CGColor?
 
     override init() {
         super.init()
-        housing.frame = CGRect(origin: .zero, size: MenuBarIcon.size)
-        housing.path = MenuBarIcon.housing
-        housing.fillRule = .evenOdd
-        mask = housing
+        hub.frame = MenuBarIcon.rotorRect
+        hub.path = MenuBarIcon.hub
+        mask = hub
         glyph.frame = MenuBarIcon.rotorRect
         glyph.contents = FanReadoutGraphic.rotorImage
         glyph.minificationFilter = .trilinear
-        housing.addSublayer(glyph)
+        hub.addSublayer(glyph)
         glyph.speed = 0
         let spin = CABasicAnimation(keyPath: "transform.rotation.z")
         spin.fromValue = 0
@@ -227,8 +219,8 @@ private final class MenuBarFanLayer: CALayer {
     }
 
     func updateScale(_ scale: CGFloat) {
-        guard housing.contentsScale != scale else { return }
-        housing.contentsScale = scale
+        guard hub.contentsScale != scale else { return }
+        hub.contentsScale = scale
         glyph.contentsScale = scale
     }
 

@@ -32,24 +32,26 @@ final class SettingsLayoutTests: XCTestCase {
         FanThermalDemand.set(.init())
     }
 
-    func testMenuClickAlreadyHandledByPanelDismissalDoesNotReopen() throws {
+    func testPanelDefersStatusItemClickToButton() {
+        var overButton = true
         let panel = FanitoPanel(monitor: monitor, fanController: controller,
-                                updates: UpdateController(bundle: Bundle(for: Self.self))) {}
-        func click(_ type: NSEvent.EventType, _ timestamp: TimeInterval) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: timestamp,
-                                            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        }
-        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown] {
-            monitor.setPanelVisible(true)
-            let second = try click(type, ProcessInfo.processInfo.systemUptime)
-            XCTAssertFalse(panel.shouldPresent(for: second))
-            panel.resignKey()
-            XCTAssertFalse(monitor.isPanelVisible)
-            XCTAssertFalse(panel.shouldPresent(for: second))
-            let third = try click(type, ProcessInfo.processInfo.systemUptime + 0.001)
-            XCTAssertTrue(panel.shouldPresent(for: third))
-        }
-        XCTAssertTrue(panel.shouldPresent(for: nil))
+                                updates: UpdateController(bundle: Bundle(for: Self.self)),
+                                isPointerOverStatusItem: { overButton }, openSettings: {})
+        monitor.setPanelVisible(true)
+        panel.resignKey()
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+        XCTAssertTrue(monitor.isPanelVisible)
+        XCTAssertTrue(panel.dismiss(), "按钮回调应该收起面板")
+        XCTAssertFalse(monitor.isPanelVisible)
+        XCTAssertFalse(panel.dismiss(), "下一次点击应允许展开")
+
+        monitor.setPanelVisible(true)
+        panel.cancelOperation(nil)
+        XCTAssertFalse(monitor.isPanelVisible)
+        overButton = false
+        monitor.setPanelVisible(true)
+        panel.resignKey()
+        XCTAssertFalse(monitor.isPanelVisible)
     }
 
     func testGeneralRefreshPreservesFontPicker() throws {

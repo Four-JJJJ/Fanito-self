@@ -27,14 +27,15 @@ final class FanServiceCard: NSView {
             (title, subtitle, action, badge, isError) = ("Install the fan control service",
                 FanitoLocalization.string("Fanito needs it to set fan speeds"), "Install", "lock.fill", false)
         }
-        let mark = FanReadoutGraphic(size: 24)
-        mark.setFrameOrigin(NSPoint(x: 12, y: 13))
+        let mark = NSImageView(frame: NSRect(x: 12, y: 13, width: 24, height: 24))
+        mark.wantsLayer = true
+        mark.image = MenuBarIcon.fanImage(side: 24)
+        mark.contentTintColor = FanitoPalette.foreground
         addSubview(mark)
         let symbol = NSImageView(frame: NSRect(x: 25, y: 26, width: 12, height: 12))
         let cutout = CAShapeLayer()
         let path = CGMutablePath()
         path.addRect(mark.bounds)
-        // 卡片和风扇图层的纵轴方向相反。
         path.addEllipse(in: mark.convert(symbol.frame.insetBy(dx: -2, dy: -2), from: self))
         cutout.path = path
         cutout.fillRule = .evenOdd
