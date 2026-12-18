@@ -13,18 +13,25 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
     private static let rowCount = 4
     private static let spacing: CGFloat = 5.5
     private static let baseSpeed = 0.23 * 1.2
+    private var streamLoad: Task<Void, Never>?
     private var speedChange: Task<Void, Never>?
     private var targetSpeed = 0.0
     private var stacked = false
 
     private static let resting = image(phase: nil)
     private static let streamResting = streamImage(phase: 0.32)
-    private static let stream = animation(count: 270, duration: 3) { streamImage(phase: $0 * 3) }
-    private static let wave = animation(count: 90, duration: 0.5 * spacing / (21.0 / 2.55)) { image(phase: $0) }
+    nonisolated private static let framesPerStep = 90
+    private static let streamFrames = Task.detached(priority: .userInitiated) {
+        (0..<(3 * framesPerStep)).map { streamImage(phase: CGFloat($0) / CGFloat(framesPerStep)) }
+    }
+    private static let wave = animation(
+        frames: (0..<framesPerStep).map { image(phase: CGFloat($0) / CGFloat(framesPerStep)) },
+        duration: 0.5 * spacing / (21.0 / 2.55)
+    )
 
-    private static func animation(count: Int, duration: Double, frame: (CGFloat) -> CGImage) -> CAKeyframeAnimation {
+    private static func animation(frames: [CGImage], duration: Double) -> CAKeyframeAnimation {
         let animation = CAKeyframeAnimation(keyPath: "contents")
-        animation.values = (0..<count).map { frame(CGFloat($0) / CGFloat(count)) }
+        animation.values = frames
         animation.calculationMode = .discrete
         animation.duration = duration
         animation.repeatCount = .infinity
@@ -33,7 +40,7 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
     }
 
     // 每颗点沿自己的路径匀速移动，亮度只取决于位置，循环时在不可见区交接。
-    private static func streamImage(phase: CGFloat) -> CGImage {
+    nonisolated private static func streamImage(phase: CGFloat) -> CGImage {
         let context = CGContext(data: nil, width: 40, height: 44, bitsPerComponent: 8,
                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -78,7 +85,7 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
             speedChange?.cancel()
             targetSpeed = 0
             updatePlayback(cyclesPerSecond: 0, parked: true)
-            glyph.removeAnimation(forKey: "wave")
+            removeWave()
             glyph.contents = stacked ? Self.streamResting : Self.resting
             glyph.opacity = 1
         }
@@ -91,10 +98,22 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
         let rate = (placement.bytesPerSecond ?? 0) / 1_000_000
         let parked = (!stacked && rate <= 0) || surface == .inactiveMenuBar
         if parked {
-            glyph.removeAnimation(forKey: "wave")
-        } else if glyph.animation(forKey: "wave") == nil {
-            if stacked { glyph.timeOffset = placement.direction == .upload ? 0.32 : 0.83 }
-            glyph.add(stacked ? Self.stream : Self.wave, forKey: "wave")
+            removeWave()
+        } else if streamLoad == nil && glyph.animation(forKey: "wave") == nil {
+            if stacked {
+                glyph.timeOffset = placement.direction == .upload ? 0.32 : 0.83
+                // 首次绘制在后台完成，所有预览和菜单栏共享同一组帧。
+                streamLoad = Task { @MainActor [weak self] in
+                    let frames = await Self.streamFrames.value
+                    guard let self, !Task.isCancelled else { return }
+                    glyph.add(Self.animation(frames: frames, duration: 3), forKey: "wave")
+                    streamLoad = nil
+                }
+            } else {
+                // 横排静止图在半周期，恢复时从同一帧接续。
+                glyph.timeOffset = Self.wave.duration / 2
+                glyph.add(Self.wave, forKey: "wave")
+            }
         }
         if isPaused || parked {
             speedChange?.cancel()
@@ -116,6 +135,12 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
         }
     }
 
+    private func removeWave() {
+        streamLoad?.cancel()
+        streamLoad = nil
+        glyph.removeAnimation(forKey: "wave")
+    }
+
     private func adjustSpeed(to target: Double) {
         guard target != targetSpeed else { return }
         targetSpeed = target
@@ -124,13 +149,23 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
             updatePlayback(cyclesPerSecond: Self.baseSpeed, parked: false)
         }
         let start = Double(glyph.speed)
-        // 只在速率变化时短暂插值。新读数从当前速度接续，避免跳帧。
-        let steps = stacked ? 60 : 12
-        speedChange = Task { @MainActor [weak self] in
+        // 直接切换的累计位移差不足一帧时，保留进度直接更新速度。
+        if stacked && abs(target - start) * 0.24 < 1 / Double(Self.framesPerStep) {
+            glyph.opacity = Float(0.57 + 0.43 * Self.ease(target / 0.88))
+            updatePlayback(cyclesPerSecond: target, parked: false)
+            return
+        }
+        // 光点由 Core Animation 连续播放。调速沿原曲线先密后疏，无需逐帧唤醒。
+        let steps = 12
+        let duration = stacked ? 0.96 : 0.192
+        let began = ContinuousClock.now
+        speedChange = Task { @MainActor [weak self, stacked] in
             for step in 1...steps {
-                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                let fraction = Double(step) / Double(steps)
+                let t = stacked ? fraction * fraction : fraction
+                do { try await Task.sleep(until: began + .seconds(duration * t), clock: .continuous) }
+                catch { return }
                 guard let self, !Task.isCancelled else { return }
-                let t = Double(step) / Double(steps)
                 let progress = stacked ? expm1(-4 * t) / expm1(-4) : Self.ease(t)
                 let speed = step == steps ? target : start + (target - start) * progress
                 CATransaction.begin()
@@ -142,7 +177,7 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
         }
     }
 
-    private static func ease(_ t: CGFloat) -> CGFloat {
+    nonisolated private static func ease(_ t: CGFloat) -> CGFloat {
         let u = min(1, max(0, t))
         return u * u * (3 - 2 * u)
     }

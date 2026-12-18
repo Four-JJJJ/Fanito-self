@@ -38,6 +38,24 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertEqual(rotor.timeOffset, 0)
     }
 
+    func testNetworkWaveResumesFromItsRestingImage() throws {
+        let pulse = MenuBarNetworkPulse()
+        func update(_ rate: Double) {
+            pulse.update(.init(origin: 0, direction: .upload, bytesPerSecond: rate),
+                         isPaused: false, tint: NSColor.white.cgColor, surface: .preview)
+        }
+        update(80_000)
+        update(0)
+        let restingImage = try XCTUnwrap(pulse.glyph.contents) as! CGImage
+        let resting = try XCTUnwrap(restingImage.dataProvider?.data)
+        update(12_000)
+        let wave = try XCTUnwrap(pulse.glyph.animation(forKey: "wave") as? CAKeyframeAnimation)
+        let frames = try XCTUnwrap(wave.values as? [CGImage])
+        let first = Int(pulse.glyph.timeOffset / wave.duration * Double(frames.count))
+        let resumed = try XCTUnwrap(frames.indices.contains(first) ? frames[first].dataProvider?.data : nil)
+        XCTAssertTrue(CFEqual(resumed, resting), "恢复播放的首帧必须与静止图一致")
+    }
+
     func testNetworkWaveCancelsPendingAccelerationOnPauseAndIdle() async throws {
         let pulse = MenuBarNetworkPulse()
         func update(_ rate: Double, paused: Bool = false) {
