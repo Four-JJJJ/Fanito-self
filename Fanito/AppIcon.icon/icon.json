@@ -7,11 +7,11 @@
           "glass": false,
           "image-name-specializations": [
             {
-              "value": "AppIcon-light.png"
+              "value": "AppIcon-light.svg"
             },
             {
               "appearance": "dark",
-              "value": "AppIcon-dark.png"
+              "value": "AppIcon-dark.svg"
             }
           ],
           "name": "Fanito"

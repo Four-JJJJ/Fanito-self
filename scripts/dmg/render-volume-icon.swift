@@ -6,18 +6,38 @@ import AppKit
 import QuartzCore
 
 let arguments = CommandLine.arguments
-// 文件里可能有多种尺寸，固定取最大的一张，避免拿到小图放大后发糊。
-guard arguments.count == 3,
-      let sourceRep = NSImage(contentsOfFile: arguments[1])?.representations
-          .compactMap({ $0 as? NSBitmapImageRep }).max(by: { $0.pixelsWide < $1.pixelsWide }),
-      let source = sourceRep.cgImage
-else {
-    FileHandle.standardError.write("Usage: swift render-volume-icon.swift <1024 icon image> <output.icns>\n".data(using: .utf8)!)
+// 支持 SVG 矢量或高分辨率位图；位图文件可能有多种尺寸，取最大一张避免小图放大发糊。
+func loadSourceImage(at path: String) -> (CGImage, Bool)? {
+    guard let image = NSImage(contentsOfFile: path) else { return nil }
+    if let bitmap = image.representations
+        .compactMap({ $0 as? NSBitmapImageRep })
+        .max(by: { $0.pixelsWide < $1.pixelsWide }),
+       let cgImage = bitmap.cgImage
+    {
+        let alreadyShaped = (bitmap.colorAt(x: 4, y: 4)?.alphaComponent ?? 1) < 0.05
+        return (cgImage, alreadyShaped)
+    }
+    // 矢量源（如 SVG）直接按 1024x1024 栅格化，保留完整清晰度。
+    let raster = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+        bytesPerRow: 0, bitsPerPixel: 0
+    )!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: raster)
+    NSGraphicsContext.current?.imageInterpolation = .high
+    image.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+    NSGraphicsContext.restoreGraphicsState()
+    guard let cgImage = raster.cgImage else { return nil }
+    let alreadyShaped = (raster.colorAt(x: 4, y: 4)?.alphaComponent ?? 1) < 0.05
+    return (cgImage, alreadyShaped)
+}
+
+guard arguments.count == 3, let (source, alreadyShaped) = loadSourceImage(at: arguments[1]) else {
+    FileHandle.standardError.write("Usage: swift render-volume-icon.swift <icon image or svg> <output.icns>\n".data(using: .utf8)!)
     exit(1)
 }
 let output = URL(fileURLWithPath: arguments[2])
-// 有的原图已经按模板画好圆角、四周透明，这种直接原样缩放，再裁一次会变小、留两层边。
-let alreadyShaped = (sourceRep.colorAt(x: 4, y: 4)?.alphaComponent ?? 1) < 0.05
 
 // 按 Apple 图标模板：1024 画布里图标本体 824，圆角 185，四周留出投影的位置。
 func render(size: Int) -> Data {
@@ -64,7 +84,8 @@ let iconset = FileManager.default.temporaryDirectory
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: iconset) }
 
-for points in [16, 32, 128, 256, 512] {
+// Finder 磁盘卷图标最大展示 128pt（256px@2x），最高输出到 256@2x（512px）即可保持 Retina 清晰度并大幅缩减体积。
+for points in [16, 32, 128, 256] {
     try render(size: points).write(to: iconset.appendingPathComponent("icon_\(points)x\(points).png"))
     try render(size: points * 2).write(to: iconset.appendingPathComponent("icon_\(points)x\(points)@2x.png"))
 }

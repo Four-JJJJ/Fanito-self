@@ -16,11 +16,18 @@ release_test() (
     scripts/test-helper-shutdown.sh
 )
 
-# 发版中心先做无签名构建再补签，codesign 按文件名推断标识时会去掉 .helper，把服务签成 com.seaony.Fanito。
-# 这里按工程里的标识重签服务，再重封外层 App。
+# 发版中心先做无签名构建再补签，这里先裁剪非沙盒用不到的 Sparkle 组件并重签。
+# codesign 按文件名推断标识时会去掉 .helper，把服务签成 com.seaony.Fanito，
+# 所以按工程里的标识单独重签服务，再重封外层 App。
 release_build() {
     default_build
+    scripts/trim-sparkle.sh "$APP_PATH"
+    if [[ "$SIGNING" == adhoc ]]; then
+        codesign --force --deep --sign - "$APP_PATH"
+        return 0
+    fi
     [[ "$SIGNING" == developer-id ]] || return 0
+    sign_inside_out "$APP_PATH"
     codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
         --identifier com.seaony.Fanito.helper "$APP_PATH/Contents/Library/LaunchServices/com.seaony.Fanito.helper"
     codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \

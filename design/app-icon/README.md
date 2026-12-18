@@ -2,17 +2,17 @@
 
 ## 现在用的
 
-- App 图标：风扇 logo「透色玻璃圈」，亮色、暗色各一张（1024、sRGB、满版不切圆角），原图在 `正式资源/AppIcon-light-1024.png` 和 `正式资源/AppIcon-dark-1024.png`。
+- App 图标：风扇 logo「透色玻璃圈」，工程里的 `Fanito/AppIcon.icon/Assets/` 使用按原图 1:1 矢量化重绘的 `AppIcon-light.svg` 和 `AppIcon-dark.svg`（大幅减小 `Assets.car` 体积），位图参考原图保留在 `正式资源/AppIcon-light-1024.png` 和 `正式资源/AppIcon-dark-1024.png`。
   - 画面：整张浅灰（暗色为午夜蓝）平底板，中间一个深色圆形开口，外圈是一道黑内环加一圈透出叶片颜色的半透明玻璃环；圆里是四片叶的风扇，配色依次为天蓝（左上）、湛蓝（右上）、蓝紫（右下）、珊瑚（左下），白色中心轴。
 - 工程用 Icon Composer 格式的 `Fanito/AppIcon.icon`：只有一个图层，默认外观用亮色图，深色外观（`image-name-specializations` 里的 `dark`）用暗色图，不开液态玻璃。macOS 26 以前的系统，由 Xcode 构建时从它自动生成普通图标。
-- 换图时两处一起换：`正式资源/` 里的原图和 `Fanito/AppIcon.icon/Assets/` 里的图。可以用 Icon Composer 自带的 `ictool` 先渲染检查亮、暗外观：
+- 换图时记得同步检查 `Fanito/AppIcon.icon/Assets/` 里的图（DMG 卷图标默认也取这里）。可以用 Icon Composer 自带的 `ictool` 先渲染检查亮、暗外观：
 
 ```sh
 "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Fanito/AppIcon.icon \
   --export-image --output-file /tmp/fanito-dark.png --platform macOS --rendition Dark --width 1024 --height 1024 --scale 1
 ```
 
-- DMG 卷图标默认取 `正式资源/AppIcon-light-1024.png`（见 `scripts/dmg/dmg-settings.py`）。
+- DMG 卷图标默认取 `Fanito/AppIcon.icon/Assets/AppIcon-light.svg`（见 `scripts/dmg/dmg-settings.py`）。
 - DMG 安装窗口背景还是按改名前旧图标的主色 `FD6A2C` 生成的，没有跟着新图标换。
 
 ## 抽卡记录

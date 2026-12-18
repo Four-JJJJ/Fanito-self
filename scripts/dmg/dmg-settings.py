@@ -12,16 +12,16 @@ app_path = defines["app"]  # noqa: F821
 app_name = os.path.basename(app_path)
 settings_dir = defines.get("dmg_dir", "scripts/dmg")  # noqa: F821
 
-format = "UDZO"
+format = "ULMO"
 filesystem = "HFS+"
 files = [app_path]
 symlinks = {"Applications": "/Applications"}
 
-# 挂载后的卷图标：用 1024 的亮色图标原图裁成标准圆角。满版图标直接用会是方块；
-# 编进 App 的 AppIcon.icns 最大只有 256，会糊。
+# 挂载后的卷图标：默认从矢量 App 图标渲染并裁成标准圆角。满版图标直接用会是方块；
+# 编进 App 的 AppIcon.icns 最大只有 256，在 Retina 桌面图标下会糊。
 icon = os.path.join(tempfile.mkdtemp(), "VolumeIcon.icns")
 subprocess.run(
-    ["swift", os.path.join(settings_dir, "render-volume-icon.swift"), defines.get("icon_source", "design/app-icon/正式资源/AppIcon-light-1024.png"), icon],  # noqa: F821
+    ["swift", os.path.join(settings_dir, "render-volume-icon.swift"), defines.get("icon_source", "Fanito/AppIcon.icon/Assets/AppIcon-light.svg"), icon],  # noqa: F821
     check=True,
 )
 
