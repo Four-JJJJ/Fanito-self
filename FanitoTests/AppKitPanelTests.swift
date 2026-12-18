@@ -22,7 +22,7 @@ final class AppKitPanelTests: XCTestCase {
     }
 
     func testMenuBarFanKeepsHubStillAndPausesRotor() throws {
-        let overlay = MenuBarFanOverlayView()
+        let overlay = MenuBarMotionOverlayView()
         let placement = MenuBarFanPlacement(origin: 0, turnsPerSecond: 1.5)
         overlay.update(placement, isPaused: false, surface: .activeMenuBar)
         let hub = try XCTUnwrap(overlay.layer?.sublayers?.first?.mask as? CAShapeLayer)

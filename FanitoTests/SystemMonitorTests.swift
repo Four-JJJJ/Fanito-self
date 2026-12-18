@@ -357,6 +357,31 @@ final class SystemMonitorTests: XCTestCase {
         check(.network, 12_300_000, 856_000, "Download", "Upload")
     }
 
+    func testMenuNetworkPulsesFollowDirectionAndStopIndependently() async throws {
+        var snapshot = sample(0)
+        snapshot.network = NetworkUsage(downloadBytesPerSecond: 0, uploadBytesPerSecond: 2_100_000, isAvailable: true)
+        start(ScriptedSampler([snapshot]))
+        try await waitUntil { self.monitor.snapshot.date == snapshot.date }
+        func item(_ style: MenuBarDisplayStyle) -> MenuBarStrip.Item {
+            MenuBarStrip.Item(.network, style: style, fanValue: .fastest, monitor: monitor, language: .english)
+        }
+        let strip = MenuBarStrip(items: [item(.both)], playsFan: false)
+        let overlay = try XCTUnwrap(strip.subviews.compactMap { $0 as? MenuBarMotionOverlayView }.first)
+        func pulses() -> [MenuBarNetworkPulse] {
+            overlay.layer?.sublayers?.compactMap { $0 as? MenuBarNetworkPulse } ?? []
+        }
+        let download = try XCTUnwrap(pulses().first { $0.glyph.affineTransform().d > 0 })
+        let upload = try XCTUnwrap(pulses().first { $0.glyph.affineTransform().d < 0 })
+        XCTAssertEqual(download.glyph.speed, 0)
+        if !MenuBarMotionPlayback.shared.isPaused { XCTAssertGreaterThan(upload.glyph.speed, 0) }
+        strip.update(items: [item(.outgoing)])
+        XCTAssertNil(download.superlayer)
+        XCTAssertTrue(pulses().first === upload)
+        strip.update(items: [item(.incoming)])
+        XCTAssertNil(upload.superlayer)
+        XCTAssertEqual(pulses().first?.glyph.speed, 0)
+    }
+
     func testMenuReadingsSurviveHiddenPanelBlocksAndMissingSamples() async throws {
         for key in [PreferenceKey.showTemperature, PreferenceKey.showCPU, PreferenceKey.showGPU,
                     PreferenceKey.showMemory, PreferenceKey.showStorage] {

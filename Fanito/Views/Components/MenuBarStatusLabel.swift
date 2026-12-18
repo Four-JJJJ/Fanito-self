@@ -51,7 +51,7 @@ final class MenuBarStatusLabel {
         let next = MenuBarStrip.Item.visible(preferences.menu, monitor: monitor)
         let previous = items
         items = next
-        // 改按钮图片会重画所有屏幕的菜单栏副本。仅转速改变时只调动画图层。
+        // 改按钮图片会重画所有屏幕的菜单栏副本。仅转速或网速动画变化时只调图层。
         let redraw = !items.elementsEqual(previous, by: { $0.hasSameImage(as: $1) })
         if redraw {
             layoutInfo = MenuBarLayout(next)
@@ -60,7 +60,7 @@ final class MenuBarStatusLabel {
         if redraw || next.map(\.name) != previous.map(\.name) {
             button.setAccessibilityLabel(next.map(\.accessibilityLabel).joined(separator: ", "))
         }
-        if redraw || next != previous || (preferences.menu.showsFan && overlays.needsAttachment) {
+        if redraw || next != previous || (layoutInfo.hasMotion && overlays.needsAttachment) {
             updateOverlays(isPaused: MenuBarMotionPlayback.shared.isPaused)
         }
     }
@@ -73,11 +73,11 @@ final class MenuBarStatusLabel {
     }
 
     private func updateOverlays(isPaused: Bool) {
-        guard let placement = layoutInfo.placement(in: items) else {
+        guard layoutInfo.hasMotion else {
             overlays.removeAll()
             return
         }
-        overlays.update(button: button, placement: placement, isPaused: isPaused)
+        overlays.update(button: button, placement: layoutInfo.placement(in: items), isPaused: isPaused)
     }
 }
 
@@ -94,6 +94,7 @@ final class MenuBarStrip: NSImageView {
     struct Part: Equatable {
         let graphic: Graphic?
         let text: String
+        var networkRate: Double?
     }
 
     struct Item: Equatable {
@@ -145,7 +146,8 @@ final class MenuBarStrip: NSImageView {
         var accessibilityLabel: String { "\(name) \(value)" }
 
         func hasSameImage(as other: Item?) -> Bool {
-            parts == other?.parts && fontFamily == other?.fontFamily && metric == other?.metric
+            guard let other, fontFamily == other.fontFamily, metric == other.metric else { return false }
+            return parts.elementsEqual(other.parts) { $0.graphic == $1.graphic && $0.text == $1.text }
         }
 
         private static func readings(
@@ -195,12 +197,14 @@ final class MenuBarStrip: NSImageView {
                 func rate(_ value: Double, _ valid: Bool) -> String { valid ? PanelFormat.rate(value) : "—" }
                 if style != .outgoing {
                     rates.append(metric == .network
-                        ? Part(graphic: .transfer(.download), text: rate(net.downloadBytesPerSecond, net.isAvailable))
+                        ? Part(graphic: .transfer(.download), text: rate(net.downloadBytesPerSecond, net.isAvailable),
+                               networkRate: net.isAvailable ? net.downloadBytesPerSecond : nil)
                         : Part(graphic: .transfer(.read), text: rate(disk.readBytesPerSecond, disk.hasReadRate)))
                 }
                 if style != .incoming {
                     rates.append(metric == .network
-                        ? Part(graphic: .transfer(.upload), text: rate(net.uploadBytesPerSecond, net.isAvailable))
+                        ? Part(graphic: .transfer(.upload), text: rate(net.uploadBytesPerSecond, net.isAvailable),
+                               networkRate: net.isAvailable ? net.uploadBytesPerSecond : nil)
                         : Part(graphic: .transfer(.write), text: rate(disk.writeBytesPerSecond, disk.hasWriteRate)))
                 }
                 return rates
@@ -241,14 +245,14 @@ final class MenuBarStrip: NSImageView {
         }
     }
 
-    private let overlay: MenuBarFanOverlayView?
+    private let overlay: MenuBarMotionOverlayView?
     private var playback: AnyCancellable?
     private var items: [Item] = []
     private var layoutInfo = MenuBarLayout()
     var onSelect: ((MenuBarValue) -> Void)?
 
     init(items: [Item], playsFan: Bool = true) {
-        overlay = playsFan ? MenuBarFanOverlayView() : nil
+        overlay = playsFan || items.contains(where: { $0.metric == .network }) ? MenuBarMotionOverlayView() : nil
         super.init(frame: .zero)
         imageScaling = .scaleProportionallyDown
         contentTintColor = .labelColor
@@ -256,7 +260,7 @@ final class MenuBarStrip: NSImageView {
             addSubview(overlay)
             playback = MenuBarMotionPlayback.shared.$isPaused.dropFirst().sink { [weak self] paused in
                 guard let self else { return }
-                self.overlay?.update(layoutInfo.placement(in: self.items), isPaused: paused)
+                updateMotion(isPaused: paused)
             }
         }
         update(items: items)
@@ -291,7 +295,24 @@ final class MenuBarStrip: NSImageView {
         }
         self.items = items
         setAccessibilityLabel(items.map(\.accessibilityLabel).joined(separator: ", "))
-        overlay?.update(layoutInfo.placement(in: items), isPaused: MenuBarMotionPlayback.shared.isPaused)
+        updateMotion(isPaused: MenuBarMotionPlayback.shared.isPaused)
+    }
+
+    private func updateMotion(isPaused: Bool) {
+        guard let overlay else { return }
+        let motion = layoutInfo.placement(in: items)
+        overlay.update(motion.fan, network: motion.network, isPaused: isPaused)
+    }
+
+    override func layout() {
+        super.layout()
+        guard let overlay, layoutInfo.size.width > 0 else { return }
+        // 预览卡片放不下较长的速率时，动画和底图一起等比例缩小。
+        let scale = min(1, bounds.width / layoutInfo.size.width)
+        let size = NSSize(width: layoutInfo.size.width * scale, height: layoutInfo.size.height * scale)
+        overlay.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                               width: size.width, height: size.height)
+        overlay.bounds.size = layoutInfo.size
     }
 }
 
@@ -307,6 +328,8 @@ private struct MenuBarLayout {
     private(set) var ranges: [Range<CGFloat>] = []
     private(set) var size = NSSize(width: 0, height: 16)
     private var fanIndex: Int?
+    private var transfers: [(item: Int, part: Int, origin: CGFloat, direction: MenuBarStrip.Transfer)] = []
+    var hasMotion: Bool { fanIndex != nil || !transfers.isEmpty }
 
     init(_ items: [MenuBarStrip.Item] = []) {
         let font = NSFont.fanitoDigits(ofSize: 12, weight: .semibold)
@@ -321,7 +344,12 @@ private struct MenuBarLayout {
                 switch part.graphic {
                 case .fan: width = 16; fanIndex = index
                 case .graph, .bars, .memory: width = 22
-                case .transfer, .symbol, .ring: width = 16
+                case let .transfer(direction):
+                    width = 16
+                    if direction == .download || direction == .upload {
+                        transfers.append((index, i, size.width, direction))
+                    }
+                case .symbol, .ring: width = 16
                 case nil: width = 0
                 }
                 let rect = NSRect(x: size.width, y: 0, width: width, height: 16)
@@ -342,9 +370,21 @@ private struct MenuBarLayout {
         }
     }
 
-    func placement(in items: [MenuBarStrip.Item]) -> MenuBarFanPlacement? {
-        guard let fanIndex, let speed = items[fanIndex].fanTurnsPerSecond else { return nil }
-        return MenuBarFanPlacement(origin: ranges[fanIndex].lowerBound, turnsPerSecond: speed)
+    struct Placement {
+        var fan: MenuBarFanPlacement?
+        var network: [MenuBarNetworkPulse.Placement] = []
+    }
+
+    func placement(in items: [MenuBarStrip.Item]) -> Placement {
+        var placement = Placement()
+        if let fanIndex, let speed = items[fanIndex].fanTurnsPerSecond {
+            placement.fan = MenuBarFanPlacement(origin: ranges[fanIndex].lowerBound, turnsPerSecond: speed)
+        }
+        placement.network = transfers.map {
+            MenuBarNetworkPulse.Placement(origin: $0.origin, direction: $0.direction,
+                                          bytesPerSecond: items[$0.item].parts[$0.part].networkRate)
+        }
+        return placement
     }
 
     func image(includesFanIcon: Bool) -> NSImage {
@@ -354,6 +394,8 @@ private struct MenuBarLayout {
                 switch run.graphic {
                 case .fan:
                     if includesFanIcon { MenuBarIcon.fanImage(side: rect.width).draw(in: rect) }
+                case .transfer(.download), .transfer(.upload):
+                    break // 上下行由独立图层绘制。
                 case let .transfer(direction):
                     NSImage(named: "Menu" + direction.rawValue)?.draw(in: rect)
                 case let .symbol(symbol):
@@ -436,11 +478,11 @@ private struct MenuBarLayout {
 }
 
 private final class MenuBarStatusOverlays {
-    private var views: [ObjectIdentifier: MenuBarFanOverlayView] = [:]
+    private var views: [ObjectIdentifier: MenuBarMotionOverlayView] = [:]
     private var pendingUpdate: DispatchWorkItem?
     var needsAttachment: Bool { views.isEmpty }
 
-    func update(button: NSStatusBarButton, placement: MenuBarFanPlacement, isPaused: Bool) {
+    func update(button: NSStatusBarButton, placement: MenuBarLayout.Placement, isPaused: Bool) {
         pendingUpdate?.cancel()
         // 等按钮按新图片宽度完成布局再对齐图层。
         let work = DispatchWorkItem { [weak self, weak button] in
@@ -468,7 +510,7 @@ private final class MenuBarStatusOverlays {
         }
     }
 
-    private func attach(button: NSStatusBarButton, placement: MenuBarFanPlacement, isPaused: Bool) {
+    private func attach(button: NSStatusBarButton, placement: MenuBarLayout.Placement, isPaused: Bool) {
         guard let primary = button.window, let size = button.image?.size else { return }
 
         let roots = Self.roots(for: button)
@@ -479,11 +521,11 @@ private final class MenuBarStatusOverlays {
 
         for root in roots {
             let key = ObjectIdentifier(root)
-            let overlay: MenuBarFanOverlayView
+            let overlay: MenuBarMotionOverlayView
             if let existing = views[key] {
                 overlay = existing
             } else {
-                overlay = MenuBarFanOverlayView()
+                overlay = MenuBarMotionOverlayView()
                 overlay.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
                 root.addSubview(overlay, positioned: .above, relativeTo: nil)
                 views[key] = overlay
@@ -498,7 +540,7 @@ private final class MenuBarStatusOverlays {
             // 承载按钮的原窗口随菜单栏焦点移动，其余窗口显示系统复制出来的菜单栏。
             let surface: MenuBarFanSurface = root === button && primary.screen != nil
                 ? .activeMenuBar : .inactiveMenuBar
-            overlay.update(placement, isPaused: isPaused, surface: surface)
+            overlay.update(placement.fan, network: placement.network, isPaused: isPaused, surface: surface)
         }
     }
 }

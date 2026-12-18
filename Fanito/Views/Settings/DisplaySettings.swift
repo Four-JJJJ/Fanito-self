@@ -356,7 +356,7 @@ private final class MenuMetricRow: NSView {
         rule.fillColor = FanitoSettingsTheme.border
         icon.image = switch metric {
         case .fanSpeed: MenuBarIcon.fanImage(side: 16)
-        case .disk, .network: NSImage(named: metric.symbol)
+        case .disk: NSImage(named: metric.symbol)
         default: NSImage(systemSymbolName: metric.symbol, accessibilityDescription: nil)
         }
         icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)

@@ -11,7 +11,7 @@ enum MenuBarValue: String, CaseIterable {
         case .cpu: SystemBlockID.cpu.symbol
         case .gpu: SystemBlockID.gpu.symbol
         case .memory: SystemBlockID.memory.symbol
-        case .network: "MenuNetwork"
+        case .network: "network"
         case .storage: SystemBlockID.storage.symbol
         case .disk: "MenuDiskActivity"
         }

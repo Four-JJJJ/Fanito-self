@@ -93,8 +93,9 @@ enum MenuBarFanSurface {
     case preview, activeMenuBar, inactiveMenuBar
 }
 
-final class MenuBarFanOverlayView: NSView {
+final class MenuBarMotionOverlayView: NSView {
     private let rotor = MenuBarFanLayer()
+    private var pulses: [MenuBarStrip.Transfer: MenuBarNetworkPulse] = [:]
     private var surface = MenuBarFanSurface.preview
 
     init() {
@@ -109,10 +110,22 @@ final class MenuBarFanOverlayView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func update(_ placement: MenuBarFanPlacement?, isPaused: Bool, surface: MenuBarFanSurface = .preview) {
+    func update(_ placement: MenuBarFanPlacement?, network: [MenuBarNetworkPulse.Placement] = [],
+                isPaused: Bool, surface: MenuBarFanSurface = .preview) {
         self.surface = surface
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        for key in pulses.keys where !network.contains(where: { $0.direction == key }) {
+            pulses.removeValue(forKey: key)?.removeFromSuperlayer()
+        }
+        for flow in network {
+            let pulse = pulses[flow.direction] ?? MenuBarNetworkPulse()
+            if pulse.superlayer == nil {
+                layer?.addSublayer(pulse)
+                pulses[flow.direction] = pulse
+            }
+            pulse.update(flow, isPaused: isPaused, tint: templateColor, surface: surface)
+        }
         rotor.isHidden = placement == nil
         if let placement {
             rotor.update(
@@ -128,6 +141,7 @@ final class MenuBarFanOverlayView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         rotor.updateTint(templateColor, surface: surface)
+        for pulse in pulses.values { pulse.updateTint(templateColor, surface: surface) }
         CATransaction.commit()
     }
 
@@ -147,11 +161,51 @@ final class MenuBarFanOverlayView: NSView {
     }
 }
 
-/// 轴心固定，只有蒙版里的叶片随转速旋转。
-private final class MenuBarFanLayer: CALayer {
-    private let glyph = CALayer()
-    private let hub = CAShapeLayer()
+class MenuBarMotionLayer: CALayer {
+    let glyph = CALayer()
     private var runningTint: CGColor?
+
+    func updateTint(_ tint: CGColor, surface: MenuBarFanSurface) {
+        // 没焦点时图标变暗：系统复制菜单栏时读模型图层，所以模型保留暗色，
+        // 实时显示的菜单栏用动画图层给出正常颜色。
+        let modelTint = surface == .preview ? tint : tint.copy(alpha: tint.alpha * 0.36)
+        if backgroundColor != modelTint { backgroundColor = modelTint }
+        let liveTint = surface == .activeMenuBar ? tint : nil
+        guard runningTint != liveTint else { return }
+        runningTint = liveTint
+        if let liveTint {
+            let color = CABasicAnimation(keyPath: "backgroundColor")
+            color.fromValue = liveTint
+            color.toValue = liveTint
+            color.duration = 1
+            color.fillMode = .both
+            color.isRemovedOnCompletion = false
+            add(color, forKey: "activeMenuBarTint")
+        } else {
+            removeAnimation(forKey: "activeMenuBarTint")
+        }
+    }
+
+    func updatePlayback(cyclesPerSecond: Double, parked: Bool) {
+        let speed = Float(cyclesPerSecond)
+        if parked {
+            glyph.speed = 0
+            glyph.timeOffset = 0
+            return
+        }
+        guard glyph.speed != speed else { return }
+        // 调速时从当前进度继续，不跳变
+        let now = CACurrentMediaTime()
+        let phase = (now - glyph.beginTime) * Double(glyph.speed) + glyph.timeOffset
+        glyph.beginTime = now
+        glyph.timeOffset = phase
+        glyph.speed = speed
+    }
+}
+
+/// 轴心固定，只有蒙版里的叶片随转速旋转。
+private final class MenuBarFanLayer: MenuBarMotionLayer {
+    private let hub = CAShapeLayer()
 
     override init() {
         super.init()
@@ -193,50 +247,13 @@ private final class MenuBarFanLayer: CALayer {
         updateTint(tint, surface: surface)
         updateScale(scale)
         // 没焦点的菜单栏副本停在初始角度
-        updatePlayback(turnsPerSecond: isPaused || surface == .inactiveMenuBar ? 0 : placement.turnsPerSecond,
+        updatePlayback(cyclesPerSecond: isPaused || surface == .inactiveMenuBar ? 0 : placement.turnsPerSecond,
                        parked: surface == .inactiveMenuBar)
-    }
-
-    func updateTint(_ tint: CGColor, surface: MenuBarFanSurface) {
-        // 没焦点时图标变暗：系统复制菜单栏时读模型图层，所以模型保留暗色，
-        // 实时显示的菜单栏用动画图层给出正常颜色。
-        let modelTint = surface == .preview ? tint : tint.copy(alpha: tint.alpha * 0.36)
-        if backgroundColor != modelTint { backgroundColor = modelTint }
-        let liveTint = surface == .activeMenuBar ? tint : nil
-        guard runningTint != liveTint else { return }
-        runningTint = liveTint
-        if let liveTint {
-            let color = CABasicAnimation(keyPath: "backgroundColor")
-            color.fromValue = liveTint
-            color.toValue = liveTint
-            color.duration = 1
-            color.fillMode = .both
-            color.isRemovedOnCompletion = false
-            add(color, forKey: "activeMenuBarTint")
-        } else {
-            removeAnimation(forKey: "activeMenuBarTint")
-        }
     }
 
     func updateScale(_ scale: CGFloat) {
         guard hub.contentsScale != scale else { return }
         hub.contentsScale = scale
         glyph.contentsScale = scale
-    }
-
-    private func updatePlayback(turnsPerSecond: Double, parked: Bool) {
-        let speed = Float(turnsPerSecond)
-        if parked {
-            glyph.speed = 0
-            glyph.timeOffset = 0
-            return
-        }
-        guard glyph.speed != speed else { return }
-        // 换速度时从当前角度接着转，不跳变
-        let now = CACurrentMediaTime()
-        let phase = (now - glyph.beginTime) * Double(glyph.speed) + glyph.timeOffset
-        glyph.beginTime = now
-        glyph.timeOffset = phase
-        glyph.speed = speed
     }
 }
