@@ -2781,35 +2781,6 @@
         }
       }
     },
-    "Drag to reorder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drag to reorder"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ドラッグして並べ替え"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Перетащите для изменения порядка"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拖动调整顺序"
-          }
-        }
-      }
-    },
     "Draggable temperature curve": {
       "extractionState": "manual",
       "localizations": {
@@ -7275,35 +7246,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "展开更多"
-          }
-        }
-      }
-    },
-    "Showing %d of %d": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Showing %d of %d"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d / %d件を表示"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Показано: %d из %d"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示 %d / %d 个"
           }
         }
       }

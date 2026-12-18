@@ -10,12 +10,6 @@ final class DisplaySettings: SettingsPage {
         let showsTemperature: Bool
         let showsProcesses: Bool
 
-        /// 温度和 CPU 占用排行跟系统区块在同一张卡片里，一起计数
-        var count: String {
-            let shown = visible.count + (showsTemperature ? 1 : 0) + (showsProcesses ? 1 : 0)
-            return FanitoLocalization.format("Showing %d of %d", shown, order.count + 2)
-        }
-
         init(defaults: UserDefaults) {
             menu = MenuBarPreferences(defaults)
             order = SystemBlockOrder.decode(defaults.string(forKey: PreferenceKey.panelBlockOrder) ?? "")
@@ -35,12 +29,8 @@ final class DisplaySettings: SettingsPage {
     private let more = MenuDisclosureButton()
     private var rows: [MenuBarValue: MenuMetricRow] = [:]
     private var motion: MenuMetricAnimation?
-    private let menuCount = SettingsLabel("", size: 12, color: FanitoSettingsTheme.secondaryText)
-    private let dragHint = SettingsLabel(FanitoLocalization.string("Drag to reorder"), size: 11,
-                                         color: FanitoSettingsTheme.secondaryText)
     private var expanded = false
     private var opened: MenuBarValue?
-    private var blocks: SettingsGrid?
     private var cells: [BlockCell] = []
     private var sectionCells: (temperature: BlockCell, processes: BlockCell)?
 
@@ -70,7 +60,7 @@ final class DisplaySettings: SettingsPage {
     func refresh(defaults: UserDefaults) {
         let settings = Preferences(defaults: defaults)
         let items = MenuBarStrip.Item.visible(settings.menu, monitor: monitor)
-        if let previous = preferences, previous.order == settings.order, let preview, let blocks {
+        if let previous = preferences, previous.order == settings.order, let preview {
             preview.update(items: items)
             preferences = settings
             if previous.menu != settings.menu {
@@ -81,7 +71,6 @@ final class DisplaySettings: SettingsPage {
                 }
             }
             guard previous != settings else { return }
-            blocks.updateCount(settings.count)
             for (id, cell) in zip(settings.order, cells) { cell.update(isOn: settings.visible.contains(id)) }
             sectionCells?.temperature.update(isOn: settings.showsTemperature)
             sectionCells?.processes.update(isOn: settings.showsProcesses)
@@ -96,10 +85,6 @@ final class DisplaySettings: SettingsPage {
             toggle(metric, defaults: defaults)
         }
         let menu = FanitoFormSection(title: FanitoLocalization.string("Menu bar"), rows: [preview, list])
-        menu.addSubview(menuCount)
-        let title = FanitoLocalization.string("Menu bar") as NSString
-        dragHint.frame.origin = NSPoint(x: 24 + title.size(withAttributes: [.font: NSFont.fanito(ofSize: 12, weight: .semibold)]).width, y: 0)
-        menu.addSubview(dragHint)
         menuSection = menu
         body.clipsToBounds = true
         // 悬停底色伸进卡片内边距，行内容和分隔线保持原来的对齐位置。
@@ -119,10 +104,9 @@ final class DisplaySettings: SettingsPage {
         }
         let blocks = SettingsGrid(
             title: FanitoLocalization.string("Panel"),
-            count: settings.count, cells: [temperature, processes] + cells,
+            cells: [temperature, processes] + cells,
             footer: FanitoLocalization.string("Same order as the panel. Drag blocks in the panel to rearrange them.")
         )
-        self.blocks = blocks
         setSections([menu, blocks])
     }
 
@@ -140,10 +124,6 @@ final class DisplaySettings: SettingsPage {
 
     private func layoutMetrics(_ menu: MenuBarPreferences, defaults: UserDefaults, animated: Bool = false) {
         guard let section = menuSection else { return }
-        menuCount.stringValue = FanitoLocalization.format("Showing %d of %d", menu.enabled.count, menu.order.count)
-        menuCount.sizeToFit()
-        menuCount.frame.origin = NSPoint(x: 586 - menuCount.frame.width + menuCount.alignmentRectInsets.right, y: 0)
-        dragHint.isHidden = !expanded
         motion?.stop()
         motion = nil
         let metrics = Array(menu.order.prefix(expanded ? menu.order.count : 1))
@@ -154,7 +134,6 @@ final class DisplaySettings: SettingsPage {
             let row = rows[metric] ?? MenuMetricRow(metric, defaults: defaults)
             rows[metric] = row
             row.update(draggable: expanded, enabled: menu.enabled.contains(metric), open: opened == metric)
-            row.rule.isHidden = !expanded
             row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
             row.onBeginDrag = { [weak self] in
                 guard let motion = self?.motion, motion.isAnimating else { return }
@@ -685,17 +664,8 @@ private final class DisplayStyleButton: SettingsButton {
 
 /// 显示页的区块和提醒页的阈值都采用两列卡片。
 final class SettingsGrid: SettingsSectionView {
-    private var countLabel: SettingsLabel?
-
-    init(title: String, count: String? = nil, cells: [NSView], footer: String?, enabled: Bool = true) {
+    init(title: String, cells: [NSView], footer: String?, enabled: Bool = true) {
         super.init(title: title, card: GridCard(frame: .zero))
-        if let count {
-            let label = SettingsLabel(count, size: 12, color: FanitoSettingsTheme.secondaryText)
-            label.font = .fanitoDigits(ofSize: 12, weight: .regular)
-            countLabel = label
-            addSubview(label)
-            updateCount(count)
-        }
         card.alphaValue = enabled ? 1 : 0.45
         let rowHeight = cells.first?.frame.height ?? 0
         card.frame.size = NSSize(width: 600, height: CGFloat((cells.count + 1) / 2) * rowHeight)
@@ -707,13 +677,6 @@ final class SettingsGrid: SettingsSectionView {
     }
 
     required init?(coder: NSCoder) { nil }
-
-    func updateCount(_ count: String) {
-        guard let label = countLabel else { return }
-        label.stringValue = count
-        label.sizeToFit()
-        label.setFrameOrigin(NSPoint(x: 586 - label.frame.width + label.alignmentRectInsets.right, y: 0))
-    }
 
     private final class GridCard: SettingsCard {
         override func draw(_ dirtyRect: NSRect) {
