@@ -83,8 +83,12 @@ final class MenuBarStatusLabel {
 
 /// 菜单栏与设置里的两种预览共用同一份读数和排版。
 final class MenuBarStrip: NSImageView {
+    enum Transfer: String {
+        case download = "Download", upload = "Upload", read = "Read", write = "Write"
+    }
+
     enum Graphic: Equatable {
-        case fan, symbol(String), graph([Double]), bars([Double]), ring(Double), memory(Double)
+        case fan, symbol(String), transfer(Transfer), graph([Double]), bars([Double]), ring(Double), memory(Double)
     }
 
     struct Part: Equatable {
@@ -95,6 +99,7 @@ final class MenuBarStrip: NSImageView {
     struct Item: Equatable {
         let metric: MenuBarValue
         let name: String
+        private let language: AppLanguage
         let parts: [Part]
         let fontFamily = FanitoFont.family
         let fanTurnsPerSecond: Double?
@@ -113,6 +118,7 @@ final class MenuBarStrip: NSImageView {
             settings: MenuBarPreferences? = nil, preview: Bool = false
         ) {
             metric = shown
+            self.language = language
             name = shown.title(language: language)
             let snapshot = monitor.snapshot
             let rpm = fanValue.rpm(of: snapshot.power.fans)
@@ -130,8 +136,7 @@ final class MenuBarStrip: NSImageView {
         var value: String {
             parts.map { part in
                 switch part.graphic {
-                case .symbol("arrow.down"): "↓ " + part.text
-                case .symbol("arrow.up"): "↑ " + part.text
+                case let .transfer(direction): FanitoLocalization.string(direction.rawValue, language: language) + " " + part.text
                 default: part.text
                 }
             }.joined(separator: "  ")
@@ -190,13 +195,13 @@ final class MenuBarStrip: NSImageView {
                 func rate(_ value: Double, _ valid: Bool) -> String { valid ? PanelFormat.rate(value) : "—" }
                 if style != .outgoing {
                     rates.append(metric == .network
-                        ? Part(graphic: .symbol("arrow.down"), text: rate(net.downloadBytesPerSecond, net.isAvailable))
-                        : Part(graphic: nil, text: "R " + rate(disk.readBytesPerSecond, disk.hasReadRate)))
+                        ? Part(graphic: .transfer(.download), text: rate(net.downloadBytesPerSecond, net.isAvailable))
+                        : Part(graphic: .transfer(.read), text: rate(disk.readBytesPerSecond, disk.hasReadRate)))
                 }
                 if style != .incoming {
                     rates.append(metric == .network
-                        ? Part(graphic: .symbol("arrow.up"), text: rate(net.uploadBytesPerSecond, net.isAvailable))
-                        : Part(graphic: nil, text: "W " + rate(disk.writeBytesPerSecond, disk.hasWriteRate)))
+                        ? Part(graphic: .transfer(.upload), text: rate(net.uploadBytesPerSecond, net.isAvailable))
+                        : Part(graphic: .transfer(.write), text: rate(disk.writeBytesPerSecond, disk.hasWriteRate)))
                 }
                 return rates
             }
@@ -316,8 +321,7 @@ private struct MenuBarLayout {
                 switch part.graphic {
                 case .fan: width = 16; fanIndex = index
                 case .graph, .bars, .memory: width = 22
-                case .symbol where item.metric == .network: width = 12
-                case .symbol, .ring: width = 16
+                case .transfer, .symbol, .ring: width = 16
                 case nil: width = 0
                 }
                 let rect = NSRect(x: size.width, y: 0, width: width, height: 16)
@@ -330,7 +334,7 @@ private struct MenuBarLayout {
                 if width > 0 && string.length > 0 { size.width += 4 }
                 let origin = NSPoint(x: size.width, y: floor((16 - measured.height) / 2))
                 // 为速率留出常见位数，KB/s 与 MB/s 切换时不挤动相邻图标。
-                let minimum: CGFloat = item.metric == .network ? 58 : item.metric == .disk ? 71 : 0
+                let minimum: CGFloat = item.metric == .network || item.metric == .disk ? 58 : 0
                 size.width += max(ceil(measured.width), minimum)
                 runs.append(Run(graphic: part.graphic, rect: rect, string: string, origin: origin))
             }
@@ -350,9 +354,10 @@ private struct MenuBarLayout {
                 switch run.graphic {
                 case .fan:
                     if includesFanIcon { MenuBarIcon.fanImage(side: rect.width).draw(in: rect) }
+                case let .transfer(direction):
+                    NSImage(named: "Menu" + direction.rawValue)?.draw(in: rect)
                 case let .symbol(symbol):
-                    let config = NSImage.SymbolConfiguration(pointSize: rect.width == 12 ? 10 : 12,
-                                                             weight: rect.width == 12 ? .bold : .medium)
+                    let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
                     if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                         .withSymbolConfiguration(config) {
                         let scale = min(rect.width / icon.size.width, rect.height / icon.size.height, 1)

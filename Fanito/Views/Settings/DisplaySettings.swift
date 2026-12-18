@@ -354,9 +354,11 @@ private final class MenuMetricRow: NSView {
         rule.boxType = .custom
         rule.borderWidth = 0
         rule.fillColor = FanitoSettingsTheme.border
-        icon.image = metric == .fanSpeed ? MenuBarIcon.fanImage(side: 16)
-            : NSImage(systemSymbolName: metric.symbol, accessibilityDescription: nil)
-        if metric == .fanSpeed { icon.image?.isTemplate = true }
+        icon.image = switch metric {
+        case .fanSpeed: MenuBarIcon.fanImage(side: 16)
+        case .disk, .network: NSImage(named: metric.symbol)
+        default: NSImage(systemSymbolName: metric.symbol, accessibilityDescription: nil)
+        }
         icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
         addSubview(icon)
         addSubview(label)

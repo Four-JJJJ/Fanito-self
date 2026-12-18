@@ -330,6 +330,33 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(Array(restored.order.prefix(restored.enabled.count)), restored.visible)
     }
 
+    func testMenuRatesKeepDirectionsSeparateFromValues() async throws {
+        var snapshot = sample(0)
+        snapshot.diskActivity = DiskActivity(readBytesPerSecond: 16_000, writeBytesPerSecond: 1_900_000)
+        snapshot.diskActivity.hasReadRate = true
+        snapshot.diskActivity.hasWriteRate = true
+        snapshot.network = NetworkUsage(downloadBytesPerSecond: 12_300_000, uploadBytesPerSecond: 856_000, isAvailable: true)
+        start(ScriptedSampler([snapshot]))
+        try await waitUntil { self.monitor.snapshot.date == snapshot.date }
+
+        func check(_ metric: MenuBarValue, _ incoming: Double, _ outgoing: Double, _ first: String, _ second: String) {
+            func item(_ style: MenuBarDisplayStyle) -> MenuBarStrip.Item {
+                MenuBarStrip.Item(metric, style: style, fanValue: .fastest, monitor: monitor, language: .english)
+            }
+            let both = item(.both)
+            XCTAssertEqual(both.parts.map(\.text), [PanelFormat.rate(incoming), PanelFormat.rate(outgoing)])
+            XCTAssertNotNil(both.parts.first?.graphic)
+            XCTAssertNotNil(both.parts.last?.graphic)
+            XCTAssertNotEqual(both.parts.first?.graphic, both.parts.last?.graphic)
+            XCTAssertEqual(item(.incoming).parts, Array(both.parts.prefix(1)))
+            XCTAssertEqual(item(.outgoing).parts, Array(both.parts.suffix(1)))
+            XCTAssertTrue(item(.incoming).accessibilityLabel.contains(first + " " + PanelFormat.rate(incoming)))
+            XCTAssertTrue(item(.outgoing).accessibilityLabel.contains(second + " " + PanelFormat.rate(outgoing)))
+        }
+        check(.disk, 16_000, 1_900_000, "Read", "Write")
+        check(.network, 12_300_000, 856_000, "Download", "Upload")
+    }
+
     func testMenuReadingsSurviveHiddenPanelBlocksAndMissingSamples() async throws {
         for key in [PreferenceKey.showTemperature, PreferenceKey.showCPU, PreferenceKey.showGPU,
                     PreferenceKey.showMemory, PreferenceKey.showStorage] {
@@ -358,16 +385,16 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(reading(.gpu)?.value, "37%")
         XCTAssertEqual(reading(.memory)?.value, "25%")
         XCTAssertEqual(reading(.storage)?.value, PanelFormat.capacity(256_000_000_000))
-        XCTAssertEqual(reading(.network)?.value, "↑ " + PanelFormat.rate(856_000))
+        XCTAssertEqual(reading(.network)?.parts.map(\.text), [PanelFormat.rate(856_000)])
         XCTAssertNil(reading(.temperature)?.fanTurnsPerSecond)
         XCTAssertNotNil(reading(.fanSpeed)?.fanTurnsPerSecond)
         monitor.refresh()
         try await waitUntil { self.monitor.snapshot.date == missing.date }
-        XCTAssertEqual(reading(.network)?.value, "↑ —")
+        XCTAssertEqual(reading(.network)?.parts.map(\.text), ["—"])
         XCTAssertEqual(reading(.storage)?.value, "—")
         XCTAssertEqual(reading(.memory)?.value, "—")
         XCTAssertEqual(reading(.cpu)?.value, "—")
-        XCTAssertEqual(reading(.disk)?.value, "R —  W —")
+        XCTAssertEqual(reading(.disk)?.parts.map(\.text), ["—", "—"])
     }
 
     func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
