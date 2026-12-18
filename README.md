@@ -30,7 +30,7 @@
 
 1. Open the DMG from the [latest release](https://github.com/Seaony/Fanito/releases/latest), drag `Fanito.app` into Applications and launch it. Look in the menu bar. The Dock icon is off by default.
 2. Click Fanito and choose **10 min**, **30 min** or **1 h**. Follow the temperature lines and fan speed bars over the same period. Hover over either chart for readings or press **⌘R** to refresh. Click the menu bar icon again or press **Esc** to close the panel.
-3. Click the gear or press **⌘,** to open **Settings → Display**. Choose **Show more** to see all nine metrics. Toggle readings on or off, drag the handles to reorder them and click a row to adjust its style. Collapsing the list keeps enabled readings in the menu bar.
+3. Click the gear or press **⌘,** to open **Settings → Display**. The list shows your enabled metrics in menu bar order. Choose **Show more** to see the rest. Newly enabled metrics appear after the ones already on. Drag the handles to change the order or click a row to adjust its style.
 
 Monitoring works without the fan control service. Temperature, power and fan speed readings vary by Mac. See [how Fanito measures them](docs/DATA_SOURCE_AUDIT.md) (in Chinese).
 

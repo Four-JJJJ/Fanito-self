@@ -313,6 +313,23 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(reordered.style(for: .temperature), .graphValue)
     }
 
+    func testMenuOrderKeepsExistingReadingsAheadOfNewOnes() {
+        let saved = ["fanSpeed", "power", "cpu", "temperature", "network"]
+        defaults.set(saved, forKey: PreferenceKey.menuBarOrder)
+        defaults.set("temperature", forKey: PreferenceKey.menuBarValue)
+        defaults.set(true, forKey: MenuBarValue.power.visibilityKey)
+        let previous = MenuBarPreferences(defaults)
+        XCTAssertEqual(Array(previous.order.prefix(2)), [.power, .temperature])
+        XCTAssertEqual(defaults.stringArray(forKey: PreferenceKey.menuBarOrder), saved)
+
+        previous.move(.temperature, to: .power, defaults: defaults)
+        MenuBarPreferences(defaults).setEnabled(true, for: .disk, defaults: defaults)
+        MenuBarPreferences(defaults).setEnabled(true, for: .fanSpeed, defaults: defaults)
+        let restored = MenuBarPreferences(defaults)
+        XCTAssertEqual(restored.visible, [.temperature, .power, .disk, .fanSpeed])
+        XCTAssertEqual(Array(restored.order.prefix(restored.enabled.count)), restored.visible)
+    }
+
     func testMenuReadingsSurviveHiddenPanelBlocksAndMissingSamples() async throws {
         for key in [PreferenceKey.showTemperature, PreferenceKey.showCPU, PreferenceKey.showGPU,
                     PreferenceKey.showMemory, PreferenceKey.showStorage] {

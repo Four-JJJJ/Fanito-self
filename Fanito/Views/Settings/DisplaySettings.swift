@@ -64,7 +64,7 @@ final class DisplaySettings: SettingsPage {
             preview.update(items: items)
             preferences = settings
             if previous.menu != settings.menu {
-                layoutMetrics(settings.menu, defaults: defaults)
+                layoutMetrics(settings.menu, defaults: defaults, reorder: previous.menu.enabled != settings.menu.enabled)
             } else if let opened {
                 for tile in tiles {
                     tile.update(item: reading(opened, tile.option, settings.menu))
@@ -80,8 +80,7 @@ final class DisplaySettings: SettingsPage {
         let preview = MenuBarPreview(items: items)
         self.preview = preview
         preview.onSelect = { [weak self] metric in
-            guard let self, let menu = preferences?.menu, menu.enabled.contains(metric),
-                  expanded || menu.order.first == metric else { return }
+            guard let self, preferences?.menu.enabled.contains(metric) == true else { return }
             toggle(metric, defaults: defaults)
         }
         let menu = FanitoFormSection(title: FanitoLocalization.string("Menu bar"), rows: [preview, list])
@@ -122,18 +121,21 @@ final class DisplaySettings: SettingsPage {
         layoutMetrics(menu, defaults: defaults, animated: true)
     }
 
-    private func layoutMetrics(_ menu: MenuBarPreferences, defaults: UserDefaults, animated: Bool = false) {
+    private func layoutMetrics(_ menu: MenuBarPreferences, defaults: UserDefaults,
+                               animated: Bool = false, reorder: Bool = false) {
         guard let section = menuSection else { return }
         motion?.stop()
         motion = nil
-        let metrics = Array(menu.order.prefix(expanded ? menu.order.count : 1))
+        let metrics = expanded ? menu.order : menu.visible
+        if let opened, !metrics.contains(opened) { self.opened = nil }
+        more.isHidden = menu.enabled.count == menu.order.count
         var targetHeight: CGFloat = 0
         let language = FanitoLocalization.currentLanguage
         tiles.removeAll()
         for metric in metrics {
             let row = rows[metric] ?? MenuMetricRow(metric, defaults: defaults)
             rows[metric] = row
-            row.update(draggable: expanded, enabled: menu.enabled.contains(metric), open: opened == metric)
+            row.update(draggable: metrics.count > 1, enabled: menu.enabled.contains(metric), open: opened == metric)
             row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
             row.onBeginDrag = { [weak self] in
                 guard let motion = self?.motion, motion.isAnimating else { return }
@@ -153,7 +155,6 @@ final class DisplaySettings: SettingsPage {
         more.onPress = { [weak self] in
             guard let self, let settings = preferences else { return }
             expanded.toggle()
-            if opened != settings.menu.order.first { opened = nil }
             layoutMetrics(settings.menu, defaults: defaults, animated: true)
         }
         let startHeight = body.frame.height
@@ -172,7 +173,11 @@ final class DisplaySettings: SettingsPage {
                     row.details.frame.size.height = 0
                     continue
                 }
-                row.frame.origin.y = y
+                if reorder && row.window?.isVisible == true {
+                    row.place(at: y, animated: true)
+                } else {
+                    row.frame.origin.y = y
+                }
                 y += row.frame.height
                 let start = heights[metric] ?? 0
                 let h = start + (row.targetHeight - start) * progress
@@ -184,7 +189,7 @@ final class DisplaySettings: SettingsPage {
             let height = startHeight + (targetHeight - startHeight) * progress
             body.frame.size.height = height
             more.frame.origin.y = height + 2
-            list.frame.size.height = more.frame.maxY
+            list.frame.size.height = more.isHidden ? height : more.frame.maxY
             section.layoutRows()
             if section.superview != nil { updateLayout(animated: false, animateWindow: false) {} }
         }
@@ -201,7 +206,7 @@ final class DisplaySettings: SettingsPage {
         let metric = row.metric
         row.details.subviews = []
         var y: CGFloat = 0
-        let left: CGFloat = expanded ? 50 : 26
+        let left: CGFloat = row.draggable ? 50 : 26
         let width = (572 - left - 16) / 3
         let extra: CGFloat = metric == .network || metric == .disk ? 18 : 0
         var x = left
@@ -320,7 +325,7 @@ private final class MenuMetricRow: NSView {
     var onBeginDrag: (() -> Void)?
     var onMove: ((Int) -> Void)?
     private let toggle: FanitoSwitch
-    private var draggable = false
+    private(set) var draggable = false
     private let icon = NSImageView()
     private let label: SettingsLabel
     private let arrow = NSImageView(frame: NSRect(x: 554, y: 10, width: 18, height: 18))
@@ -340,7 +345,9 @@ private final class MenuMetricRow: NSView {
         self.metric = metric
         let title = metric.title(language: FanitoLocalization.currentLanguage)
         label = SettingsLabel(title)
-        toggle = FanitoSwitch(isOn: false) { defaults.set($0, forKey: metric.visibilityKey) }
+        toggle = FanitoSwitch(isOn: false) { isOn in
+            MenuBarPreferences(defaults).setEnabled(isOn, for: metric, defaults: defaults)
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 38).insetBy(dx: -MenuMetricList.outset, dy: 0))
         bounds.origin.x = frame.minX
         details.clipsToBounds = true
@@ -457,10 +464,13 @@ private final class MenuMetricRow: NSView {
     private func arrange(in list: NSView, at y: CGFloat, dropping: Bool) -> Int {
         let others = list.subviews.compactMap { $0 as? MenuMetricRow }
             .filter { $0 !== self }.sorted { $0.frame.minY < $1.frame.minY }
-        var offset: CGFloat = 0
-        var slot: CGFloat = 0
-        var index = 0
-        for row in others {
+        // 开启和关闭的指标各自在组内排序，拖动不会改变开关状态。
+        let preceding = others.prefix { $0.toggle.state == .on && toggle.state == .off }
+        let top = preceding.reduce(CGFloat.zero) { $0 + $1.fullHeight }
+        var offset = top
+        var slot = top
+        var index = preceding.count
+        for row in others where row.toggle.state == toggle.state {
             let before = y >= offset + row.fullHeight / 2
             row.place(at: before ? offset : offset + fullHeight, animated: true)
             offset += row.fullHeight
@@ -469,11 +479,11 @@ private final class MenuMetricRow: NSView {
                 slot = offset
             }
         }
-        place(at: dropping ? slot : min(max(y, 0), offset), animated: dropping)
+        place(at: dropping ? slot : min(max(y, top), offset), animated: dropping)
         return index
     }
 
-    private func place(at y: CGFloat, animated: Bool) {
+    func place(at y: CGFloat, animated: Bool) {
         guard frame.minY != y else { return }
         let delta = y - frame.minY
         for view in [self, details, rule, lift].compactMap({ $0 }) {

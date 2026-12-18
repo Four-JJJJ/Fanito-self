@@ -103,6 +103,8 @@ struct MenuBarPreferences: Equatable {
                 styles[metric] = style
             }
         }
+        // 旧配置没有开启时间，分组时保留各组已有的相对顺序。
+        order = visible + order.filter { !enabled.contains($0) }
     }
 
     var visible: [MenuBarValue] { order.filter(enabled.contains) }
@@ -114,6 +116,17 @@ struct MenuBarPreferences: Equatable {
     var showsFan: Bool {
         enabled.isEmpty || (enabled.contains(.fanSpeed) && style(for: .fanSpeed) == .iconValue)
             || (!enabled.contains(.fanSpeed) && enabled.contains(.temperature) && style(for: .temperature) == .iconValue)
+    }
+
+    func setEnabled(_ isOn: Bool, for metric: MenuBarValue, defaults: UserDefaults) {
+        guard isOn != enabled.contains(metric) else { return }
+        if isOn {
+            // 先排到现有读数末尾，避免刚开启的指标按枚举顺序插进前面。
+            var next = order.filter { $0 != metric }
+            next.insert(metric, at: enabled.count)
+            defaults.set(next.map(\.rawValue), forKey: PreferenceKey.menuBarOrder)
+        }
+        defaults.set(isOn, forKey: metric.visibilityKey)
     }
 
     func move(_ metric: MenuBarValue, to target: MenuBarValue, defaults: UserDefaults) {

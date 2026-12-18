@@ -67,27 +67,57 @@ final class SettingsLayoutTests: XCTestCase {
                 .first { $0.title == FanitoLocalization.string(key) })
             button.performClick(nil)
         }
-        func networkSwitch() -> FanitoSwitch? {
-            children(menu).compactMap { $0 as? FanitoSwitch }.first {
-                $0.accessibilityLabel() == MenuBarValue.network.title(language: FanitoLocalization.currentLanguage)
-            }
+        func switches() -> [FanitoSwitch] {
+            children(menu).compactMap { $0 as? FanitoSwitch }
         }
-        XCTAssertNil(networkSwitch())
+        func set(_ metric: MenuBarValue, _ state: NSControl.StateValue) throws {
+            let title = metric.title(language: FanitoLocalization.currentLanguage)
+            let toggle = try XCTUnwrap(switches().first { $0.accessibilityLabel() == title })
+            toggle.state = state
+            XCTAssertTrue(toggle.sendAction(try XCTUnwrap(toggle.action), to: toggle.target))
+            page.refresh(defaults: defaults)
+        }
+        func checkCollapsed(_ expected: [MenuBarValue]) {
+            let labels = expected.map { $0.title(language: FanitoLocalization.currentLanguage) }
+            XCTAssertEqual(Set(switches().compactMap { $0.accessibilityLabel() }), Set(labels))
+            XCTAssertTrue(switches().allSatisfy { $0.state == .on }, "折叠后仍有关闭的指标")
+        }
+        checkCollapsed([.temperature])
         try disclose("Show more")
-        let toggle = try XCTUnwrap(networkSwitch())
-        toggle.state = .on
-        XCTAssertTrue(toggle.sendAction(try XCTUnwrap(toggle.action), to: toggle.target))
-        page.refresh(defaults: defaults)
+        try set(.network, .on)
+        try set(.power, .on)
+        XCTAssertEqual(MenuBarPreferences(defaults).visible, [.temperature, .network, .power])
         try disclose("Show less")
-        XCTAssertNil(networkSwitch())
-        let saved = MenuBarPreferences(defaults)
-        XCTAssertEqual(saved.visible, [.temperature, .network])
-        XCTAssertEqual(saved.style(for: .network), .outgoing)
+        checkCollapsed([.temperature, .network, .power])
+        try set(.network, .off)
+        checkCollapsed([.temperature, .power])
         try disclose("Show more")
-        XCTAssertEqual(networkSwitch()?.state, .on)
+        try set(.network, .on)
+        let saved = MenuBarPreferences(defaults)
+        XCTAssertEqual(saved.visible, [.temperature, .power, .network])
+        XCTAssertEqual(saved.style(for: .network), .outgoing)
+        try disclose("Show less")
+        try set(.temperature, .off)
+        try set(.power, .off)
+        try set(.network, .off)
+        checkCollapsed([])
+        try disclose("Show more")
+        try set(.storage, .on)
+        try disclose("Show less")
+        checkCollapsed([.storage])
+        try disclose("Show more")
+        for metric in MenuBarValue.allCases where metric != .storage { try set(metric, .on) }
+        XCTAssertFalse(children(menu).compactMap { $0 as? NSButton }.contains {
+            !$0.isHidden && $0.title == FanitoLocalization.string("Show less")
+        })
+        try set(.storage, .off)
+        try disclose("Show less")
+        checkCollapsed(MenuBarValue.allCases.filter { $0 != .storage })
     }
 
     func testMenuDragCommitsOnlyOnDropInsideList() async throws {
+        defaults.set(true, forKey: MenuBarValue.temperature.visibilityKey)
+        defaults.set(true, forKey: MenuBarValue.power.visibilityKey)
         let page = DisplaySettings(monitor: monitor, fanController: controller,
                                    updates: UpdateController(bundle: Bundle(for: Self.self)))
         let window = NSPanel(contentRect: NSRect(x: -30000, y: 0, width: 640, height: 640),
