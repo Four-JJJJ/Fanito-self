@@ -115,6 +115,84 @@ final class SettingsLayoutTests: XCTestCase {
         checkCollapsed(MenuBarValue.allCases.filter { $0 != .storage })
     }
 
+    func testMenuMetricsStayOpenIndependently() async throws {
+        defaults.set("network", forKey: PreferenceKey.menuBarValue)
+        defaults.set(true, forKey: MenuBarValue.disk.visibilityKey)
+        let page = DisplaySettings(monitor: monitor, fanController: controller,
+                                   updates: UpdateController(bundle: Bundle(for: Self.self)))
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: 0, width: 640, height: 640),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let content = SettingsView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView = content
+        content.page = page
+        page.refresh(defaults: defaults)
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        let menu = try XCTUnwrap(page.subviews.first as? FanitoFormSection)
+        func children(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(children) }
+        func metricSwitch(_ metric: MenuBarValue) throws -> FanitoSwitch {
+            let title = metric.title(language: FanitoLocalization.currentLanguage)
+            return try XCTUnwrap(children(menu).compactMap { $0 as? FanitoSwitch }
+                .first { $0.accessibilityLabel() == title })
+        }
+        func point(_ metric: MenuBarValue) throws -> NSPoint {
+            let row = try XCTUnwrap(metricSwitch(metric).superview)
+            return row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        }
+        func send(_ type: NSEvent.EventType, _ location: NSPoint) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        func click(_ metric: MenuBarValue) async throws {
+            let location = try point(metric)
+            try send(.leftMouseDown, location)
+            try send(.leftMouseUp, location)
+            try await Task.sleep(for: .milliseconds(320))
+        }
+        func shows(_ metric: MenuBarValue) -> Bool {
+            let title = MenuBarDisplayStyle.both.title(for: metric)
+            return children(menu).compactMap { $0 as? NSButton }.contains { $0.title == title }
+        }
+        let more = try XCTUnwrap(children(menu).compactMap { $0 as? NSButton }
+            .first { $0.title == FanitoLocalization.string("Show more") })
+        more.performClick(nil)
+        try await Task.sleep(for: .milliseconds(320))
+        try await click(.network)
+        XCTAssertTrue(shows(.network))
+        try await click(.disk)
+        XCTAssertTrue(shows(.disk))
+        XCTAssertTrue(shows(.network), "展开磁盘读写不应收起网络速度")
+
+        let target = try point(.network)
+        try send(.leftMouseDown, try point(.disk))
+        try send(.leftMouseDragged, target)
+        try send(.leftMouseUp, target)
+        page.refresh(defaults: defaults)
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(MenuBarPreferences(defaults).visible, [.disk, .network])
+        XCTAssertTrue(shows(.disk) && shows(.network), "调整顺序应保留已展开的指标")
+        try await click(.network)
+        XCTAssertFalse(shows(.network))
+        XCTAssertTrue(shows(.disk), "单独收起网络速度不应影响磁盘读写")
+        try await click(.network)
+        let toggle = try metricSwitch(.network)
+        toggle.performClick(nil)
+        page.refresh(defaults: defaults)
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(toggle.state, .off)
+        XCTAssertFalse(shows(.network), "关闭开关也要收起详情")
+        try await click(.network)
+        XCTAssertFalse(shows(.network), "未开启的指标不能展开")
+        XCTAssertTrue(shows(.disk))
+        toggle.performClick(nil)
+        page.refresh(defaults: defaults)
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(toggle.state, .on)
+        try await click(.network)
+        XCTAssertTrue(shows(.disk) && shows(.network))
+    }
+
     func testMenuDragCommitsOnlyOnDropInsideList() async throws {
         defaults.set(true, forKey: MenuBarValue.temperature.visibilityKey)
         defaults.set(true, forKey: MenuBarValue.power.visibilityKey)

@@ -21,7 +21,6 @@ final class DisplaySettings: SettingsPage {
 
     private var preferences: Preferences?
     private var preview: MenuBarPreview?
-    private var tiles: [DisplayStyleButton] = []
     private var clock: Timer?
     private var menuSection: FanitoFormSection?
     private let list = MenuMetricList(frame: NSRect(x: 0, y: 0, width: 572, height: 0))
@@ -30,7 +29,6 @@ final class DisplaySettings: SettingsPage {
     private var rows: [MenuBarValue: MenuMetricRow] = [:]
     private var motion: MenuMetricAnimation?
     private var expanded = false
-    private var opened: MenuBarValue?
     private var cells: [BlockCell] = []
     private var sectionCells: (temperature: BlockCell, processes: BlockCell)?
 
@@ -64,10 +62,13 @@ final class DisplaySettings: SettingsPage {
             preview.update(items: items)
             preferences = settings
             if previous.menu != settings.menu {
-                layoutMetrics(settings.menu, defaults: defaults, reorder: previous.menu.enabled != settings.menu.enabled)
-            } else if let opened {
-                for tile in tiles {
-                    tile.update(item: reading(opened, tile.option, settings.menu))
+                let reordered = previous.menu.enabled != settings.menu.enabled
+                layoutMetrics(settings.menu, defaults: defaults, animated: reordered && expanded, reorder: reordered)
+            } else {
+                for row in rows.values where row.isOpen {
+                    for case let tile as DisplayStyleButton in row.details.subviews {
+                        tile.update(item: reading(row.metric, tile.option, settings.menu))
+                    }
                 }
             }
             guard previous != settings else { return }
@@ -116,8 +117,8 @@ final class DisplaySettings: SettingsPage {
     }
 
     private func toggle(_ metric: MenuBarValue, defaults: UserDefaults) {
-        guard let menu = preferences?.menu else { return }
-        opened = opened == metric ? nil : metric
+        guard let menu = preferences?.menu, let row = rows[metric] else { return }
+        row.isOpen.toggle()
         layoutMetrics(menu, defaults: defaults, animated: true)
     }
 
@@ -127,15 +128,16 @@ final class DisplaySettings: SettingsPage {
         motion?.stop()
         motion = nil
         let metrics = expanded ? menu.order : menu.visible
-        if let opened, !metrics.contains(opened) { self.opened = nil }
         more.isHidden = menu.enabled.count == menu.order.count
         var targetHeight: CGFloat = 0
         let language = FanitoLocalization.currentLanguage
-        tiles.removeAll()
+        let draggable = metrics.count > 1
         for metric in metrics {
             let row = rows[metric] ?? MenuMetricRow(metric, defaults: defaults)
             rows[metric] = row
-            row.update(draggable: metrics.count > 1, enabled: menu.enabled.contains(metric), open: opened == metric)
+            // 只开合其他行时，保留已有卡片和正在播放的预览。
+            let reuseDetails = animated && row.draggable == draggable && row.targetHeight > 0
+            row.update(draggable: draggable, enabled: menu.enabled.contains(metric))
             row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
             row.onBeginDrag = { [weak self] in
                 guard let motion = self?.motion, motion.isAnimating else { return }
@@ -148,7 +150,11 @@ final class DisplaySettings: SettingsPage {
                 body.addSubview(row.details)
                 body.addSubview(row.rule)
             }
-            row.targetHeight = metric == opened ? configureDetails(row, menu: menu, defaults: defaults, language: language) : 0
+            if !row.isOpen {
+                row.targetHeight = 0
+            } else if !reuseDetails {
+                row.targetHeight = configureDetails(row, menu: menu, defaults: defaults, language: language)
+            }
             targetHeight += row.frame.height + row.targetHeight
         }
         more.update(expanded: expanded)
@@ -159,6 +165,7 @@ final class DisplaySettings: SettingsPage {
         }
         let startHeight = body.frame.height
         let heights = rows.mapValues { $0.details.frame.height }
+        var needsReorder = reorder
         // 卡片、按钮、滚动区和窗口必须用同一帧的高度，避免可见按钮落在父视图点击范围之外。
         let step: (CGFloat) -> Void = { [weak self] progress in
             guard let self else { return }
@@ -166,6 +173,8 @@ final class DisplaySettings: SettingsPage {
             for metric in menu.order {
                 guard let row = rows[metric], row.superview != nil else { continue }
                 if progress == 1 && !metrics.contains(metric) {
+                    row.isOpen = false
+                    row.targetHeight = 0
                     row.removeFromSuperview()
                     row.details.removeFromSuperview()
                     row.rule.removeFromSuperview()
@@ -173,7 +182,7 @@ final class DisplaySettings: SettingsPage {
                     row.details.frame.size.height = 0
                     continue
                 }
-                if reorder && row.window?.isVisible == true {
+                if needsReorder && row.window?.isVisible == true {
                     row.place(at: y, animated: true)
                 } else {
                     row.frame.origin.y = y
@@ -186,6 +195,8 @@ final class DisplaySettings: SettingsPage {
                 y += h
                 row.rule.frame.origin.y = y - row.rule.frame.height
             }
+            // 排序只启动一次，后续各行随详情的实际高度移动。
+            needsReorder = false
             let height = startHeight + (targetHeight - startHeight) * progress
             body.frame.size.height = height
             more.frame.origin.y = height + 2
@@ -220,7 +231,6 @@ final class DisplaySettings: SettingsPage {
             tile.onPress = { defaults.set(style.rawValue, forKey: metric.styleKey) }
             tile.frame.origin = NSPoint(x: x, y: y)
             row.details.addSubview(tile)
-            tiles.append(tile)
             x += tile.frame.width + 8
         }
         y += 68
@@ -332,8 +342,10 @@ private final class MenuMetricRow: NSView {
     private let icon = NSImageView()
     private let label: SettingsLabel
     private let arrow = NSImageView(frame: NSRect(x: 554, y: 10, width: 18, height: 18))
+    private var arrowMotion: MenuMetricAnimation?
     let details = MenuMetricList(frame: .zero)
     let rule = NSBox(frame: NSRect(x: 0, y: 0, width: 572, height: 0.5))
+    var isOpen = false
     var targetHeight: CGFloat = 0
     private var start: NSPoint?
     private var hover: CGFloat = 0 { didSet { needsDisplay = true } }
@@ -365,6 +377,7 @@ private final class MenuMetricRow: NSView {
         icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
         addSubview(icon)
         addSubview(label)
+        arrow.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
         arrow.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
         arrow.contentTintColor = FanitoSettingsTheme.secondaryText
         addSubview(arrow)
@@ -377,23 +390,44 @@ private final class MenuMetricRow: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func update(draggable: Bool, enabled: Bool, open: Bool) {
+    func update(draggable: Bool, enabled: Bool) {
         self.draggable = draggable
-        let tint = FanitoSettingsTheme.primaryText.opacity(enabled || open ? 1 : 0.45)
+        if !enabled { isOpen = false }
+        let tint = FanitoSettingsTheme.primaryText.opacity(enabled ? 1 : 0.45)
         let x: CGFloat = draggable ? 24 : 0
         icon.frame = NSRect(x: x, y: 11, width: 16, height: 16)
-        icon.contentTintColor = enabled || open ? FanitoSettingsTheme.secondaryText : tint
+        icon.contentTintColor = enabled ? FanitoSettingsTheme.secondaryText : tint
         label.textColor = tint
-        label.font = .fanito(ofSize: 13, weight: open ? .semibold : .regular)
+        label.font = .fanito(ofSize: 13, weight: isOpen ? .semibold : .regular)
         label.sizeToFit()
         label.frame.origin = NSPoint(x: x + 26 - label.alignmentRectInsets.left, y: 19 - label.frame.height / 2)
-        arrow.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+        updateArrow(enabled: enabled)
         toggle.state = enabled ? .on : .off
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 
+    private func updateArrow(enabled: Bool) {
+        arrowMotion?.stop()
+        let alpha = arrow.alphaValue
+        let rotation = arrow.frameCenterRotation
+        let targetAlpha: CGFloat = enabled ? 1 : 0
+        let targetRotation: CGFloat = isOpen ? 90 : 0
+        let step: (CGFloat) -> Void = { [weak arrow] progress in
+            arrow?.alphaValue = alpha + (targetAlpha - alpha) * progress
+            arrow?.frameCenterRotation = rotation + (targetRotation - rotation) * progress
+        }
+        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              alpha != targetAlpha || rotation != targetRotation else {
+            step(1)
+            return
+        }
+        arrowMotion = MenuMetricAnimation(duration: 0.18, curve: .easeInOut, step: step)
+        arrowMotion?.start()
+    }
+
     override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: .pointingHand)
+        if toggle.state == .on { addCursorRect(visibleRect, cursor: .pointingHand) }
         if draggable { addCursorRect(NSRect(x: 0, y: 0, width: 20, height: 38), cursor: .openHand) }
     }
 
@@ -440,7 +474,7 @@ private final class MenuMetricRow: NSView {
     override func mouseUp(with event: NSEvent) {
         defer { start = nil }
         guard dragging, let list = superview else {
-            if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+            if toggle.state == .on && bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
             return
         }
         let point = list.convert(event.locationInWindow, from: nil)
