@@ -235,8 +235,8 @@ private enum HelperShutdownTests {
         check(store.targets == [1200, 5700], "反向传入的目标应按各自转速范围限幅")
         expect(client, [0: 8000, 1: 0])
         check(store.targets == [5000, 1800], "两台风扇不能共用同一范围")
-        expect(client, [0: 2800.25, 1: 3200.5])
-        check(store.targets == [2800.25, 3200.5], "正常目标在编码时丢失精度")
+        expect(client, [0: 2800.25, 1: 3200.4])
+        check(store.targets == [2800.25, 3200], "fpe2 应保留四分之一转，浮点风扇只写整转")
         check(store.writes.filter { $0 == "Ftst" }.count == 1, "解锁后不应重复置位 Ftst")
     }
 
