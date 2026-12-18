@@ -207,13 +207,16 @@ final class DisplaySettings: SettingsPage {
         row.details.subviews = []
         var y: CGFloat = 0
         let left: CGFloat = row.draggable ? 50 : 26
-        let width = (572 - left - 16) / 3
-        let extra: CGFloat = metric == .network || metric == .disk ? 18 : 0
+        let styles = metric.styles
+        let available = 572 - left - 8 * CGFloat(styles.count - 1)
+        let bothWidth = (572 - left - 16) / 3 + 18
+        let width = styles.contains(.both) ? (available - bothWidth) / CGFloat(styles.count - 1)
+                                           : available / CGFloat(styles.count)
         var x = left
-        for style in metric.styles {
+        for style in styles {
             let item = reading(metric, style, menu)
             let tile = DisplayStyleButton(item: item, option: style, selected: menu.style(for: metric) == style,
-                                          width: width + (style == .both ? extra : -extra / 2))
+                                          width: style == .both ? bothWidth : width)
             tile.onPress = { defaults.set(style.rawValue, forKey: metric.styleKey) }
             tile.frame.origin = NSPoint(x: x, y: y)
             row.details.addSubview(tile)
@@ -597,9 +600,9 @@ private final class MenuBarPreview: NSView {
     }
 
     func update(items: [MenuBarStrip.Item]) {
-        let width = strip.frame.width
+        let size = strip.frame.size
         strip.update(items: items)
-        if width != strip.frame.width { placeStrip() }
+        if size != strip.frame.size { placeStrip() }
     }
 
     private func placeStrip() {
@@ -620,7 +623,8 @@ private final class MenuBarPreview: NSView {
             x = view.frame.minX - 10
         }
         let width = min(strip.frame.width, bounds.width - 26)
-        scroller.frame = NSRect(x: max(13, x - 7 - width), y: 13, width: width, height: 16)
+        scroller.frame = NSRect(x: max(13, x - 7 - width), y: bounds.midY - strip.frame.height / 2,
+                                width: width, height: strip.frame.height)
         needsDisplay = true
     }
 
@@ -657,7 +661,7 @@ private final class DisplayStyleButton: SettingsButton {
     func update(item: MenuBarStrip.Item) {
         strip.update(items: [item])
         strip.frame.size.width = min(bounds.width - 20, strip.image?.size.width ?? 0)
-        strip.setFrameOrigin(NSPoint(x: (bounds.midX - strip.frame.width / 2).rounded(), y: 15))
+        strip.setFrameOrigin(NSPoint(x: (bounds.midX - strip.frame.width / 2).rounded(), y: 23 - strip.frame.height / 2))
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -34,7 +34,8 @@ enum MenuBarValue: String, CaseIterable {
 
     var styles: [MenuBarDisplayStyle] {
         switch self {
-        case .network, .disk: [.both, .incoming, .outgoing]
+        case .network: [.both, .stacked, .incoming, .outgoing]
+        case .disk: [.both, .incoming, .outgoing]
         default: [.iconValue, .graphValue, .value]
         }
     }
@@ -45,7 +46,7 @@ enum MenuBarValue: String, CaseIterable {
 }
 
 enum MenuBarDisplayStyle: String {
-    case iconValue, graphValue, value, both, incoming, outgoing
+    case iconValue, graphValue, value, both, stacked, incoming, outgoing
 
     func title(for metric: MenuBarValue) -> String {
         let key: String = switch self {
@@ -55,6 +56,7 @@ enum MenuBarDisplayStyle: String {
         case .graphValue: "Graph + value"
         case .value: "Value only"
         case .both: metric == .network ? "Download and upload" : "Read and write"
+        case .stacked: "Stacked rates"
         case .incoming: metric == .network ? "Download only" : "Read only"
         case .outgoing: metric == .network ? "Upload only" : "Write only"
         }

@@ -63,6 +63,32 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertNil(pulse.glyph.animation(forKey: "wave"))
     }
 
+    func testStackedNetworkPulseStopsAndDoesNotResumeAfterStyleChange() async throws {
+        let pulse = MenuBarNetworkPulse()
+        func update(_ rate: Double, stacked: Bool = true) {
+            pulse.update(.init(origin: 0, direction: .upload, bytesPerSecond: rate, stacked: stacked),
+                         isPaused: false, tint: NSColor.white.cgColor, surface: .preview)
+        }
+
+        update(800_000)
+        XCTAssertGreaterThan(pulse.glyph.speed, 0)
+        update(0)
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertGreaterThan(pulse.glyph.speed, 0, "流量归零时应当平滑减速")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while pulse.glyph.speed != 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(pulse.glyph.speed, 0)
+        update(2_100_000)
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertGreaterThan(pulse.glyph.speed, 0)
+        update(0, stacked: false)
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(pulse.glyph.speed, 0)
+        XCTAssertNil(pulse.glyph.animation(forKey: "wave"))
+    }
+
     func testRPMUsesOneSwiftUIHostAcrossUpdates() throws {
         let card = FanReadoutCard(frame: NSRect(x: 0, y: 0, width: 172, height: FanReadoutCard.height))
         let host = try XCTUnwrap(card.subviews.compactMap { $0 as? NSHostingView<NumericReadout> }.first)

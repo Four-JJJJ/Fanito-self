@@ -102,6 +102,7 @@ final class MenuBarStrip: NSImageView {
         let name: String
         private let language: AppLanguage
         let parts: [Part]
+        let stacked: Bool
         let fontFamily = FanitoFont.family
         let fanTurnsPerSecond: Double?
 
@@ -119,6 +120,7 @@ final class MenuBarStrip: NSImageView {
             settings: MenuBarPreferences? = nil, preview: Bool = false
         ) {
             metric = shown
+            stacked = shown == .network && style == .stacked
             self.language = language
             name = shown.title(language: language)
             let snapshot = monitor.snapshot
@@ -146,7 +148,7 @@ final class MenuBarStrip: NSImageView {
         var accessibilityLabel: String { "\(name) \(value)" }
 
         func hasSameImage(as other: Item?) -> Bool {
-            guard let other, fontFamily == other.fontFamily, metric == other.metric else { return false }
+            guard let other, fontFamily == other.fontFamily, metric == other.metric, stacked == other.stacked else { return false }
             return parts.elementsEqual(other.parts) { $0.graphic == $1.graphic && $0.text == $1.text }
         }
 
@@ -194,7 +196,11 @@ final class MenuBarStrip: NSImageView {
                 let net = snapshot.network
                 let disk = snapshot.diskActivity
                 var rates: [Part] = []
-                func rate(_ value: Double, _ valid: Bool) -> String { valid ? PanelFormat.rate(value) : "—" }
+                func rate(_ value: Double, _ valid: Bool) -> String {
+                    guard valid else { return "—" }
+                    if style == .stacked && value < 1000 { return "\(Int(value)) B/s" }
+                    return PanelFormat.rate(value)
+                }
                 if style != .outgoing {
                     rates.append(metric == .network
                         ? Part(graphic: .transfer(.download), text: rate(net.downloadBytesPerSecond, net.isAvailable),
@@ -207,6 +213,7 @@ final class MenuBarStrip: NSImageView {
                                networkRate: net.isAvailable ? net.uploadBytesPerSecond : nil)
                         : Part(graphic: .transfer(.write), text: rate(disk.writeBytesPerSecond, disk.hasWriteRate)))
                 }
+                if style == .stacked { rates.reverse() } // 上行在上，读屏顺序与界面一致。
                 return rates
             }
             return [Part(graphic: graphic, text: text)]
@@ -332,12 +339,19 @@ private struct MenuBarLayout {
     var hasMotion: Bool { fanIndex != nil || !transfers.isEmpty }
 
     init(_ items: [MenuBarStrip.Item] = []) {
+        if items.contains(where: \.stacked) { size.height = 22 }
+        let inset = (size.height - 16) / 2
         let font = NSFont.fanitoDigits(ofSize: 12, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
         let unitFont = NSFont.fanitoDigits(ofSize: 11, weight: .medium)
         for (index, item) in items.enumerated() {
             if index > 0 { size.width += 14 }
             let start = size.width
+            if item.stacked {
+                appendStacked(item, index: index)
+                ranges.append(start..<size.width)
+                continue
+            }
             for (i, part) in item.parts.enumerated() {
                 if i > 0 { size.width += 7 }
                 let width: CGFloat
@@ -352,7 +366,7 @@ private struct MenuBarLayout {
                 case .symbol, .ring: width = 16
                 case nil: width = 0
                 }
-                let rect = NSRect(x: size.width, y: 0, width: width, height: 16)
+                let rect = NSRect(x: size.width, y: inset, width: width, height: 16)
                 size.width += width
                 let string = NSMutableAttributedString(string: part.text, attributes: attributes)
                 if let separator = part.text.lastIndex(of: " ") {
@@ -360,7 +374,7 @@ private struct MenuBarLayout {
                 }
                 let measured = string.size()
                 if width > 0 && string.length > 0 { size.width += 4 }
-                let origin = NSPoint(x: size.width, y: floor((16 - measured.height) / 2))
+                let origin = NSPoint(x: size.width, y: floor((size.height - measured.height) / 2))
                 // 为速率留出常见位数，KB/s 与 MB/s 切换时不挤动相邻图标。
                 let minimum: CGFloat = item.metric == .network || item.metric == .disk ? 58 : 0
                 size.width += max(ceil(measured.width), minimum)
@@ -368,6 +382,34 @@ private struct MenuBarLayout {
             }
             ranges.append(start..<size.width)
         }
+    }
+
+    private mutating func appendStacked(_ item: MenuBarStrip.Item, index: Int) {
+        let font = NSFont.fanitoDigits(ofSize: 10, weight: .semibold)
+        let unitFont = NSFont.fanitoDigits(ofSize: 8.5, weight: .medium)
+        let rows = item.parts.map { part in
+            let split = part.text.lastIndex(where: \.isWhitespace) ?? part.text.endIndex
+            let value = NSAttributedString(string: String(part.text[..<split]),
+                                           attributes: [.font: font, .foregroundColor: NSColor.black])
+            let unit = NSAttributedString(string: String(part.text[split...].dropFirst()),
+                                          attributes: [.font: unitFont, .foregroundColor: NSColor.black.opacity(0.76)])
+            return (value: value, unit: unit)
+        }
+        // 两行共用数字和单位列，预留常见位数，避免相邻指标左右跳动。
+        let valueWidth = ceil(max(rows[0].value.size().width, rows[1].value.size().width))
+        let unitWidth = ceil(max(rows[0].unit.size().width, rows[1].unit.size().width,
+                                 ("MB/s" as NSString).size(withAttributes: [.font: unitFont]).width))
+        let right = size.width + 13 + max(valueWidth, ceil(("00" as NSString).size(withAttributes: [.font: font]).width))
+        for (i, row) in rows.enumerated() {
+            guard case let .transfer(direction) = item.parts[i].graphic else { continue }
+            transfers.append((index, i, size.width, direction))
+            let center = i == 0 ? 16.5 : 5.5
+            runs.append(Run(graphic: nil, rect: .zero, string: row.value,
+                            origin: NSPoint(x: right - row.value.size().width, y: floor(center - row.value.size().height / 2))))
+            runs.append(Run(graphic: nil, rect: .zero, string: row.unit,
+                            origin: NSPoint(x: right + 3, y: floor(center - row.unit.size().height / 2 - 0.5))))
+        }
+        size.width += 16 + max(valueWidth, ceil(("00.0" as NSString).size(withAttributes: [.font: font]).width)) + unitWidth
     }
 
     struct Placement {
@@ -382,7 +424,8 @@ private struct MenuBarLayout {
         }
         placement.network = transfers.map {
             MenuBarNetworkPulse.Placement(origin: $0.origin, direction: $0.direction,
-                                          bytesPerSecond: items[$0.item].parts[$0.part].networkRate)
+                                          bytesPerSecond: items[$0.item].parts[$0.part].networkRate,
+                                          stacked: items[$0.item].stacked)
         }
         return placement
     }

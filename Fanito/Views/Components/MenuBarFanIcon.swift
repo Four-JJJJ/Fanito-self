@@ -132,6 +132,7 @@ final class MenuBarMotionOverlayView: NSView {
                 placement, scale: window?.backingScaleFactor ?? 1, tint: templateColor,
                 isPaused: isPaused, surface: surface
             )
+            rotor.frame.origin.y = bounds.midY - rotor.bounds.midY
         }
         CATransaction.commit()
     }

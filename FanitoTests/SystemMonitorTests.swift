@@ -357,6 +357,44 @@ final class SystemMonitorTests: XCTestCase {
         check(.network, 12_300_000, 856_000, "Download", "Upload")
     }
 
+    func testStackedNetworkStyleRestoresAndReadsUploadFirst() async throws {
+        var snapshot = sample(0, cpu: 42)
+        snapshot.network = NetworkUsage(downloadBytesPerSecond: 2_000_000, uploadBytesPerSecond: 91_000, isAvailable: true)
+        var idle = sample(1)
+        idle.network = NetworkUsage(downloadBytesPerSecond: 0, uploadBytesPerSecond: 450, isAvailable: true)
+        start(ScriptedSampler([snapshot, idle]))
+        try await waitUntil { self.monitor.snapshot.date == snapshot.date }
+
+        defaults.set("temperature", forKey: PreferenceKey.menuBarValue)
+        defaults.set(true, forKey: MenuBarValue.network.visibilityKey)
+        let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
+        let page = DisplaySettings(monitor: monitor, fanController: controller,
+                                   updates: UpdateController(bundle: Bundle(for: Self.self)))
+        page.refresh(defaults: defaults)
+        func children(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(children) }
+        let preview = try XCTUnwrap(children(page).compactMap { $0 as? MenuBarStrip }.first)
+        preview.onSelect?(.network)
+        let button = try XCTUnwrap(children(page).compactMap { $0 as? NSButton }
+            .first { $0.title == MenuBarDisplayStyle.stacked.title(for: .network) })
+        button.performClick(nil)
+        page.refresh(defaults: defaults)
+
+        let menu = MenuBarPreferences(defaults)
+        XCTAssertEqual(menu.style(for: .network), .stacked)
+        XCTAssertEqual(menu.style(for: .disk), .both)
+        let item = try XCTUnwrap(MenuBarStrip.Item.visible(menu, monitor: monitor).first { $0.metric == .network })
+        XCTAssertEqual(item.parts.map(\.networkRate), [91_000, 2_000_000])
+        let upload = FanitoLocalization.string("Upload") + " " + PanelFormat.rate(91_000)
+        let download = FanitoLocalization.string("Download") + " " + PanelFormat.rate(2_000_000)
+        XCTAssertEqual(item.value, upload + "  " + download)
+        XCTAssertTrue(preview.accessibilityLabel()?.contains(item.value) == true)
+
+        monitor.refresh()
+        try await waitUntil { self.monitor.snapshot.date == idle.date }
+        let updated = try XCTUnwrap(MenuBarStrip.Item.visible(menu, monitor: monitor).first { $0.metric == .network })
+        XCTAssertEqual(updated.parts.map(\.text), ["450 B/s", "0 B/s"])
+    }
+
     func testMenuNetworkPulsesFollowDirectionAndStopIndependently() async throws {
         var snapshot = sample(0)
         snapshot.network = NetworkUsage(downloadBytesPerSecond: 0, uploadBytesPerSecond: 2_100_000, isAvailable: true)
@@ -372,6 +410,9 @@ final class SystemMonitorTests: XCTestCase {
         }
         let download = try XCTUnwrap(pulses().first { $0.glyph.affineTransform().d > 0 })
         let upload = try XCTUnwrap(pulses().first { $0.glyph.affineTransform().d < 0 })
+        XCTAssertEqual(download.glyph.speed, 0)
+        if !MenuBarMotionPlayback.shared.isPaused { XCTAssertGreaterThan(upload.glyph.speed, 0) }
+        strip.update(items: [item(.stacked)])
         XCTAssertEqual(download.glyph.speed, 0)
         if !MenuBarMotionPlayback.shared.isPaused { XCTAssertGreaterThan(upload.glyph.speed, 0) }
         strip.update(items: [item(.outgoing)])
