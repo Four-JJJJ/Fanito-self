@@ -342,7 +342,7 @@ private final class MenuMetricRow: NSView {
     private let icon = NSImageView()
     private let label: SettingsLabel
     private let arrow = NSImageView(frame: NSRect(x: 554, y: 10, width: 18, height: 18))
-    private var arrowMotion: MenuMetricAnimation?
+    private var accessoryMotion: MenuMetricAnimation?
     let details = MenuMetricList(frame: .zero)
     let rule = NSBox(frame: NSRect(x: 0, y: 0, width: 572, height: 0.5))
     var isOpen = false
@@ -382,7 +382,7 @@ private final class MenuMetricRow: NSView {
         arrow.contentTintColor = FanitoSettingsTheme.secondaryText
         addSubview(arrow)
         toggle.setAccessibilityLabel(title)
-        toggle.frame.origin = NSPoint(x: 541 - toggle.frame.width, y: 19 - toggle.frame.height / 2)
+        toggle.frame.origin.y = bounds.midY - toggle.frame.height / 2
         addSubview(toggle)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
                                        owner: self, userInfo: nil))
@@ -401,29 +401,35 @@ private final class MenuMetricRow: NSView {
         label.font = .fanito(ofSize: 13, weight: isOpen ? .semibold : .regular)
         label.sizeToFit()
         label.frame.origin = NSPoint(x: x + 26 - label.alignmentRectInsets.left, y: 19 - label.frame.height / 2)
-        updateArrow(enabled: enabled)
+        updateAccessory(enabled: enabled)
         toggle.state = enabled ? .on : .off
         window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 
-    private func updateArrow(enabled: Bool) {
-        arrowMotion?.stop()
-        let alpha = arrow.alphaValue
+    private func updateAccessory(enabled: Bool) {
+        accessoryMotion?.stop()
+        let startX = toggle.frame.minX
         let rotation = arrow.frameCenterRotation
-        let targetAlpha: CGFloat = enabled ? 1 : 0
+        // 系统开关右侧有 5pt 透明边距，关闭时让胶囊对齐分隔线。
+        let trailingX = rule.frame.maxX + 5 - toggle.frame.width
+        let slot = arrow.bounds.width
+        let targetX = enabled ? trailingX - 2 * slot : trailingX
         let targetRotation: CGFloat = isOpen ? 90 : 0
-        let step: (CGFloat) -> Void = { [weak arrow] progress in
-            arrow?.alphaValue = alpha + (targetAlpha - alpha) * progress
+        let step: (CGFloat) -> Void = { [weak arrow, weak toggle] progress in
+            let x = startX + (targetX - startX) * progress
+            toggle?.frame.origin.x = x
+            // 开关让出箭头的位置后再淡入，反向滑动时先淡出。
+            arrow?.alphaValue = max(0, (trailingX - x) / slot - 1)
             arrow?.frameCenterRotation = rotation + (targetRotation - rotation) * progress
         }
         guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              alpha != targetAlpha || rotation != targetRotation else {
+              startX != targetX || rotation != targetRotation else {
             step(1)
             return
         }
-        arrowMotion = MenuMetricAnimation(duration: 0.18, curve: .easeInOut, step: step)
-        arrowMotion?.start()
+        accessoryMotion = MenuMetricAnimation(duration: 0.18, curve: .easeInOut, step: step)
+        accessoryMotion?.start()
     }
 
     override func resetCursorRects() {
