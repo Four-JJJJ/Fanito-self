@@ -15,19 +15,60 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
     private static let baseSpeed = 0.23 * 1.2
     private var streamLoad: Task<Void, Never>?
     private var speedChange: Task<Void, Never>?
+    private var waveCache: WaveCache?
+    private var streamCache: StreamCache?
     private var targetSpeed = 0.0
     private var stacked = false
 
     private static let resting = image(phase: nil)
     private static let streamResting = streamImage(phase: 0.32)
-    nonisolated private static let framesPerStep = 90
-    private static let streamFrames = Task.detached(priority: .userInitiated) {
-        (0..<(3 * framesPerStep)).map { streamImage(phase: CGFloat($0) / CGFloat(framesPerStep)) }
+    /// 偶数帧让半周期 timeOffset 精确落在 phase = 0.5 的静止图上。
+    nonisolated private static let framesPerStep = 48
+
+    private final class WaveCache {
+        let animation: CAKeyframeAnimation
+        init(_ animation: CAKeyframeAnimation) { self.animation = animation }
     }
-    private static let wave = animation(
-        frames: (0..<framesPerStep).map { image(phase: CGFloat($0) / CGFloat(framesPerStep)) },
-        duration: 0.5 * spacing / (21.0 / 2.55)
-    )
+
+    private final class StreamCache: @unchecked Sendable {
+        let frames: [CGImage]
+        init(_ frames: [CGImage]) { self.frames = frames }
+    }
+
+    // 多个菜单栏与设置预览共享同一份帧缓存；全部停播或销毁后由 ARC 自动释放，不永久常驻。
+    @MainActor private static weak var sharedWave: WaveCache?
+    @MainActor private static weak var sharedStream: StreamCache?
+    @MainActor private static var pendingStreamLoad: Task<StreamCache, Never>?
+
+    @MainActor static var hasCachedWaveFrames: Bool { sharedWave != nil }
+    @MainActor static var hasCachedStreamFrames: Bool { sharedStream != nil }
+
+    @MainActor
+    private static func acquireWave() -> WaveCache {
+        if let existing = sharedWave { return existing }
+        let frames = (0..<framesPerStep).map { image(phase: CGFloat($0) / CGFloat(framesPerStep)) }
+        let cache = WaveCache(animation(frames: frames, duration: 0.5 * spacing / (21.0 / 2.55)))
+        sharedWave = cache
+        return cache
+    }
+
+    @MainActor
+    private static func acquireStream() async -> StreamCache {
+        if let existing = sharedStream { return existing }
+        let task: Task<StreamCache, Never>
+        if let existing = pendingStreamLoad {
+            task = existing
+        } else {
+            task = Task.detached(priority: .userInitiated) {
+                StreamCache((0..<(3 * framesPerStep)).map { streamImage(phase: CGFloat($0) / CGFloat(framesPerStep)) })
+            }
+            pendingStreamLoad = task
+        }
+        let cache = await task.value
+        if pendingStreamLoad == task { pendingStreamLoad = nil }
+        if sharedStream == nil { sharedStream = cache }
+        return sharedStream ?? cache
+    }
 
     private static func animation(frames: [CGImage], duration: Double) -> CAKeyframeAnimation {
         let animation = CAKeyframeAnimation(keyPath: "contents")
@@ -104,15 +145,18 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
                 glyph.timeOffset = placement.direction == .upload ? 0.32 : 0.83
                 // 首次绘制在后台完成，所有预览和菜单栏共享同一组帧。
                 streamLoad = Task { @MainActor [weak self] in
-                    let frames = await Self.streamFrames.value
+                    let cache = await Self.acquireStream()
                     guard let self, !Task.isCancelled else { return }
-                    glyph.add(Self.animation(frames: frames, duration: 3), forKey: "wave")
+                    streamCache = cache
+                    glyph.add(Self.animation(frames: cache.frames, duration: 3), forKey: "wave")
                     streamLoad = nil
                 }
             } else {
+                let cache = Self.acquireWave()
+                waveCache = cache
                 // 横排静止图在半周期，恢复时从同一帧接续。
-                glyph.timeOffset = Self.wave.duration / 2
-                glyph.add(Self.wave, forKey: "wave")
+                glyph.timeOffset = cache.animation.duration / 2
+                glyph.add(cache.animation, forKey: "wave")
             }
         }
         if isPaused || parked {
@@ -135,10 +179,19 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
         }
     }
 
+    override func removeFromSuperlayer() {
+        removeWave()
+        speedChange?.cancel()
+        speedChange = nil
+        super.removeFromSuperlayer()
+    }
+
     private func removeWave() {
         streamLoad?.cancel()
         streamLoad = nil
         glyph.removeAnimation(forKey: "wave")
+        waveCache = nil
+        streamCache = nil
     }
 
     private func adjustSpeed(to target: Double) {

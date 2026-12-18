@@ -358,4 +358,52 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertTrue(font.isDescendant(of: page))
         XCTAssertTrue(section === page.subviews.first)
     }
+
+    func testPanelReleasesWithoutRetainCycleOnDismiss() throws {
+        var dismissed = 0
+        weak var weakPanel: FanitoPanel?
+        autoreleasepool {
+            var panel: FanitoPanel? = FanitoPanel(
+                monitor: monitor, fanController: controller,
+                updates: UpdateController(bundle: Bundle(for: Self.self)),
+                isPointerOverStatusItem: { false },
+                openSettings: {},
+                onDismiss: { dismissed += 1 }
+            )
+            weakPanel = panel
+            monitor.setPanelVisible(true)
+            XCTAssertTrue(panel?.dismiss() == true)
+            XCTAssertEqual(dismissed, 1)
+            panel?.close()
+            panel?.contentView = nil
+            panel = nil
+        }
+        XCTAssertNil(weakPanel, "关闭并释放面板后不应存在循环引用")
+    }
+
+    func testSettingsWindowReleasesWindowAfterClose() async throws {
+        let settings = SettingsWindowController(
+            monitor: monitor, fanController: controller,
+            updates: UpdateController(bundle: Bundle(for: Self.self))
+        )
+        weak var weakWindow: NSWindow?
+        autoreleasepool {
+            settings.open(activate: false)
+            let window = settings.loadedWindow
+            XCTAssertNotNil(window)
+            weakWindow = window
+            window?.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+            window?.orderBack(nil)
+            window?.close()
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(settings.loadedWindow, "设置窗口关闭后应释放窗口实例")
+        XCTAssertNil(weakWindow, "设置窗口关闭后不应被强引用残留")
+
+        settings.open(activate: false)
+        XCTAssertNotNil(settings.loadedWindow, "再次打开应能重新创建设置窗口")
+        settings.loadedWindow?.close()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(settings.loadedWindow)
+    }
 }

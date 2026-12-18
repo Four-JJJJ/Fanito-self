@@ -98,6 +98,13 @@ final class PowerFlowGraphic: NSView {
                             width: size.width, height: size.height)
         wantsAnimation = active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         syncLink()
+        if !active {
+            canvas = nil
+            projection = nil
+            layer?.contents = nil
+            tip.removeFromSuperview()
+            return
+        }
         needsDisplay = true
         if let hovered {
             let x = (CGFloat(hovered) + 0.5) / CGFloat(count) * bounds.width

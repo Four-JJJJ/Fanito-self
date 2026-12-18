@@ -10,12 +10,15 @@ final class FanitoPanel: NSPanel {
     private var available = NSRect.zero
     private var outsideClick: Any?
     private let isPointerOverStatusItem: () -> Bool
+    private let onDismiss: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
 
     init(monitor: SystemMonitor, fanController: FanController, updates: UpdateController,
-         isPointerOverStatusItem: @escaping () -> Bool, openSettings: @escaping () -> Void) {
+         isPointerOverStatusItem: @escaping () -> Bool, openSettings: @escaping () -> Void,
+         onDismiss: (() -> Void)? = nil) {
         self.isPointerOverStatusItem = isPointerOverStatusItem
+        self.onDismiss = onDismiss
         self.monitor = monitor
         content = ContentView(monitor: monitor, fanController: fanController, updates: updates, openSettings: openSettings)
         super.init(contentRect: content.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -63,22 +66,15 @@ final class FanitoPanel: NSPanel {
                                                name: NSWindow.didChangeOcclusionStateNotification, object: self)
     }
 
+    deinit {
+        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
+        NotificationCenter.default.removeObserver(self)
+    }
+
     static func panelFrame(anchor: NSPoint, visible: NSRect, height: CGFloat) -> NSRect {
         let x = max(visible.minX, min(anchor.x - 200, visible.maxX - 400))
         let top = min(anchor.y, visible.maxY)
         return NSRect(x: x, y: max(visible.minY, top - height), width: 400, height: height)
-    }
-
-    /// 启动时先透明地排版、画一遍，第一次点开不用现建图层、字体和图表缓存
-    func prewarm() {
-        content.start(maxHeight: 900)
-        alphaValue = 0
-        orderFrontRegardless()
-        displayIfNeeded()
-        CATransaction.flush()
-        orderOut(nil)
-        alphaValue = 1
-        content.stop()
     }
 
     func present(from button: NSStatusBarButton) {
@@ -117,6 +113,7 @@ final class FanitoPanel: NSPanel {
         monitor.setPanelVisible(false)
         content.stop()
         orderOut(nil)
+        onDismiss?()
         return true
     }
 
@@ -201,6 +198,10 @@ final class ContentView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         FanitoPalette.panelDimming.setFill()

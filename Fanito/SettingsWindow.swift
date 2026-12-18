@@ -5,14 +5,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     private let monitor: SystemMonitor
     private let fanController: FanController
     private let updates: UpdateController
-    private lazy var settingsView = SettingsView(frame: NSRect(x: 0, y: 0, width: 640, height: 640))
+    private var activeWindow: NSWindow?
+    private var settingsView: SettingsView?
+    private var lastTopLeft: NSPoint?
     private var section = SettingsSection.fans
     private var language = FanitoLocalization.currentLanguage
     private var observations: Set<AnyCancellable> = []
     private var refreshPending = false
     private var opening = false
 
-    var loadedWindow: NSWindow? { isWindowLoaded ? window : nil }
+    var loadedWindow: NSWindow? { activeWindow }
 
     init(monitor: SystemMonitor, fanController: FanController, updates: UpdateController) {
         self.monitor = monitor
@@ -27,10 +29,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     required init?(coder: NSCoder) { nil }
 
     private func createWindow() -> NSWindow {
+        let content = SettingsView(frame: NSRect(x: 0, y: 0, width: 640, height: 640))
         let window = NSWindow(
-            contentRect: settingsView.frame, styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: content.frame, styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered, defer: true
         )
+        self.settingsView = content
+        self.activeWindow = window
         self.window = window
         window.delegate = self
         window.isReleasedWhenClosed = false
@@ -39,36 +44,42 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.titlebarAppearsTransparent = true
         window.initialFirstResponder = nil
         window.backgroundColor = FanitoSettingsTheme.background
-        window.contentView = settingsView
+        window.contentView = content
         window.toolbarStyle = .preference
         let toolbar = NSToolbar(identifier: "FanitoSettings")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel
         toolbar.allowsDisplayModeCustomization = false
         window.toolbar = toolbar
-        window.center()
+        if let lastTopLeft {
+            window.setFrameTopLeftPoint(lastTopLeft)
+        } else {
+            window.center()
+        }
         return window
     }
 
-    func open() {
+    func open(activate: Bool = true) {
         let window = loadedWindow ?? createWindow()
-        opening = true
+        opening = activate
         monitor.setSettingsNeedsLiveData(section.needsLiveData)
         monitor.setSettingsOpen(true)
-        NSApp.setActivationPolicy(.regular)
-        if settingsView.page == nil {
+        if activate { NSApp.setActivationPolicy(.regular) }
+        if settingsView?.page == nil {
             showSection(section)
         } else {
             refreshPage()
         }
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        if NSApp.isActive { opening = false }
+        if activate {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            if NSApp.isActive { opening = false }
+        }
     }
 
     @objc private func becameActive() {
-        guard let window = loadedWindow, settingsView.page != nil else { return }
+        guard let window = loadedWindow, settingsView?.page != nil else { return }
         if opening {
             window.makeKeyAndOrderFront(nil)
             window.makeMain()
@@ -82,32 +93,50 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     func windowDidBecomeKey(_ notification: Notification) { updateVisibility() }
     func windowDidResignKey(_ notification: Notification) { updateVisibility() }
     func windowDidChangeScreen(_ notification: Notification) {
-        if let page = settingsView.page { resize(to: page.frame.height) }
+        if let page = settingsView?.page { resize(to: page.frame.height) }
     }
 
     private func updateVisibility() {
-        guard let window = loadedWindow, settingsView.page != nil else { return }
+        guard let window = loadedWindow, settingsView?.page != nil else { return }
         let visible = window.isKeyWindow || window.occlusionState.contains(.visible)
         monitor.setSettingsOpen(visible)
         if visible { scheduleRefresh() }
     }
 
     func windowWillClose(_ notification: Notification) {
+        let closing = notification.object as? NSWindow ?? activeWindow
+        if let closing {
+            lastTopLeft = NSPoint(x: closing.frame.minX, y: closing.frame.maxY)
+        }
         opening = false
         removePage()
         monitor.setSettingsOpen(false)
         NSApp.setActivationPolicy(UserDefaults.standard.bool(forKey: PreferenceKey.showDockIcon) ? .regular : .accessory)
+        // 等 AppKit 结束关闭通知栈再释放窗口及其工具栏玻璃图层，避免常驻显存。
+        DispatchQueue.main.async { [weak self, weak closing] in
+            guard let self, let closing, self.activeWindow === closing, !closing.isVisible else { return }
+            self.releaseWindow(closing)
+        }
+    }
+
+    private func releaseWindow(_ window: NSWindow) {
+        window.delegate = nil
+        window.toolbar = nil
+        window.contentView = nil
+        activeWindow = nil
+        self.window = nil
+        settingsView = nil
     }
 
     private func removePage() {
         observations.removeAll()
         loadedWindow?.makeFirstResponder(nil)
-        settingsView.page?.didHide()
-        settingsView.page = nil
+        settingsView?.page?.didHide()
+        settingsView?.page = nil
     }
 
     private func showSection(_ newSection: SettingsSection) {
-        guard let window = loadedWindow else { return }
+        guard let window = loadedWindow, let settingsView else { return }
         removePage()
         section = newSection
         window.toolbar?.selectedItemIdentifier = section.id
@@ -151,7 +180,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             refreshPending = false
-            guard let window = loadedWindow, settingsView.page != nil,
+            guard let window = loadedWindow, settingsView?.page != nil,
                   window.isKeyWindow || window.occlusionState.contains(.visible) else { return }
             refreshPage()
         }
@@ -161,7 +190,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         if language != FanitoLocalization.currentLanguage {
             showSection(section)
         } else {
-            settingsView.page?.refresh()
+            settingsView?.page?.refresh()
         }
     }
 

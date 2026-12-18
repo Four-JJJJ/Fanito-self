@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 
 @MainActor
 enum FanitoFont {
@@ -27,12 +28,36 @@ enum FanitoFont {
         }
     }
 
+    /// 按字体描述符过滤列表，不逐个实例化 NSFont 或读取字符集，避免把全系统字体 cmap 常驻进进程内存。
     static func options() -> [(String, String)] {
         let manager = NSFontManager.shared
-        let installed = manager.availableFontFamilies.filter { supportsReadings($0) }
+        let collection = CTFontCollectionCreateFromAvailableFonts(nil)
+        let descriptors = (CTFontCollectionCreateMatchingFontDescriptors(collection) as? [CTFontDescriptor]) ?? []
+        var supported: Set<String> = []
+        for descriptor in descriptors {
+            guard let family = CTFontDescriptorCopyAttribute(descriptor, kCTFontFamilyNameAttribute) as? String,
+                  !family.hasPrefix("."), !supported.contains(family),
+                  descriptorSupportsReadings(descriptor) else { continue }
+            supported.insert(family)
+        }
+        let installed = supported
             .map { ($0, manager.localizedName(forFamily: $0, face: nil)) }
             .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
         return [("", FanitoLocalization.string("System font"))] + installed
+    }
+
+    private static func descriptorSupportsReadings(_ descriptor: CTFontDescriptor) -> Bool {
+        if let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [CFString: Any],
+           let raw = traits[kCTFontSymbolicTrait] as? UInt32 {
+            let style = NSFontDescriptor.SymbolicTraits(rawValue: raw).intersection(.classMask)
+            if style == .classSymbolic || style == .classOrnamentals { return false }
+            if CTFontSymbolicTraits(rawValue: raw).contains(.traitColorGlyphs) { return false }
+        }
+        if let languages = CTFontDescriptorCopyAttribute(descriptor, kCTFontLanguagesAttribute) as? [String],
+           !languages.isEmpty, !languages.contains(where: { $0 == "en" || $0.hasPrefix("en-") }) {
+            return false
+        }
+        return true
     }
 
     /// 过滤符号字体。中文等缺字交给系统按字形回退。

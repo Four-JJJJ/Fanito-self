@@ -156,6 +156,24 @@ final class ProcessUsageTests: XCTestCase {
         XCTAssertEqual(ProcessRowView.percentText(28.75), "29%")
     }
 
+    func testProcessSectionClearsIconCacheWhenDeactivated() {
+        ProcessRowView.clearIconCache()
+        let row = ProcessRowView(frame: NSRect(x: 0, y: 0, width: 392, height: ProcessSection.rowHeight))
+        let bundle = Bundle.main.bundlePath
+        let app = ProcessCPU.group([sample(1, 50, "\(bundle)/Contents/MacOS/Fanito")], cores: 8).groups[0]
+        row.update(app, shade: 1, quittable: false)
+        XCTAssertGreaterThan(ProcessRowView.cachedIconCount, 0)
+
+        let defaults = UserDefaults(suiteName: "com.seaony.FanitoTests.processIcons")!
+        defer { defaults.removePersistentDomain(forName: "com.seaony.FanitoTests.processIcons") }
+        let monitor = SystemMonitor(defaults: defaults, historyURL: nil)
+        defer { monitor.stop() }
+        let section = ProcessSection(monitor: monitor)
+        section.refresh(active: true)
+        section.refresh(active: false)
+        XCTAssertEqual(ProcessRowView.cachedIconCount, 0, "关闭面板后应清空应用图标缓存")
+    }
+
     private func sample(_ pid: Int32, _ percent: Double, _ path: String) -> ProcessCPU.Sample {
         ProcessCPU.Sample(pid: pid, percent: percent, path: path)
     }

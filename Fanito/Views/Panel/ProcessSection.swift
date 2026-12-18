@@ -130,6 +130,7 @@ final class ProcessSection: NSView {
             dataRevision += 1
             rows.values.forEach { $0.removeFromSuperview() }
             rows.removeAll()
+            ProcessRowView.clearIconCache()
             hoveredSegment = nil
             tip.removeFromSuperview()
             return
@@ -513,6 +514,9 @@ final class ProcessRowView: NSView {
     private var symbolIcon = false
     private(set) var hovered = false
     private static var icons: [String: NSImage] = [:]
+    private static let maxCachedIcons = 32
+    static var cachedIconCount: Int { icons.count }
+    static func clearIconCache() { icons.removeAll() }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -629,8 +633,16 @@ final class ProcessRowView: NSView {
         icon.contentTintColor = symbolIcon ? FanitoPalette.foregroundSecondary : nil
         icon.frame = NSRect(x: 12 + (18 - size) / 2, y: (bounds.height - size) / 2, width: size, height: size)
         if let file {
-            let image = Self.icons[file] ?? NSWorkspace.shared.icon(forFile: file)
-            Self.icons[file] = image
+            let image: NSImage
+            if let cached = Self.icons[file] {
+                image = cached
+            } else {
+                if Self.icons.count >= Self.maxCachedIcons { Self.icons.removeAll() }
+                let loaded = NSWorkspace.shared.icon(forFile: file)
+                loaded.size = NSSize(width: size, height: size)
+                Self.icons[file] = loaded
+                image = loaded
+            }
             icon.image = image
         } else {
             let symbol = group.symbol ?? (group.kind == .system ? "gearshape" : "terminal")

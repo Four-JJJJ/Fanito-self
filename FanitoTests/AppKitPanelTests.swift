@@ -107,6 +107,35 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertNil(pulse.glyph.animation(forKey: "wave"))
     }
 
+    func testNetworkPulseReleasesSharedFramesWhenIdle() async throws {
+        let first = MenuBarNetworkPulse()
+        let second = MenuBarNetworkPulse()
+        func update(_ pulse: MenuBarNetworkPulse, _ rate: Double, stacked: Bool = false) {
+            pulse.update(.init(origin: 0, direction: .download, bytesPerSecond: rate, stacked: stacked),
+                         isPaused: false, tint: NSColor.white.cgColor, surface: .preview)
+        }
+
+        update(first, 50_000)
+        update(second, 50_000)
+        XCTAssertTrue(MenuBarNetworkPulse.hasCachedWaveFrames)
+        update(first, 0)
+        XCTAssertTrue(MenuBarNetworkPulse.hasCachedWaveFrames, "仍有播放者时应保持共享帧缓存")
+        update(second, 0)
+        XCTAssertFalse(MenuBarNetworkPulse.hasCachedWaveFrames, "全部停播后应释放横排网速帧缓存")
+
+        let host = CALayer()
+        let stacked = MenuBarNetworkPulse()
+        host.addSublayer(stacked)
+        update(stacked, 200_000, stacked: true)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !MenuBarNetworkPulse.hasCachedStreamFrames && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertTrue(MenuBarNetworkPulse.hasCachedStreamFrames)
+        stacked.removeFromSuperlayer()
+        XCTAssertFalse(MenuBarNetworkPulse.hasCachedStreamFrames, "移出图层后应释放双层网速帧缓存")
+    }
+
     func testRPMUsesOneSwiftUIHostAcrossUpdates() throws {
         let card = FanReadoutCard(frame: NSRect(x: 0, y: 0, width: 172, height: FanReadoutCard.height))
         let host = try XCTUnwrap(card.subviews.compactMap { $0 as? NSHostingView<NumericReadout> }.first)

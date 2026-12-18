@@ -9,10 +9,12 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var label: MenuBarStatusLabel?
     private var panel: FanitoPanel?
+    private var panelReleaseTask: Task<Void, Never>?
     private var settings: SettingsWindowController?
     private var subscriptions: Set<AnyCancellable> = []
     private var mouseMovedMonitor: Any?
     private var menuLanguage: AppLanguage?
+    private static let panelIdleReleaseDelay: Duration = .seconds(30)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppLifecycleLog.recordLaunch()
@@ -40,12 +42,6 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] _ in self?.applyPreferences() }
             .store(in: &subscriptions)
         installMouseMovedRouting()
-        // 第一次点开时现建面板、现画一遍要两百多毫秒，启动后先建好预热
-        DispatchQueue.main.async { [weak self] in
-            guard let self, panel == nil else { return }
-            panel = makePanel()
-            panel?.prewarm()
-        }
         // 再次启动 Fanito（比如从 DMG 里）时，由新进程通知这里打开设置窗口
         DistributedNotificationCenter.default().addObserver(
             forName: SingleInstance.openSettingsNotification, object: nil, queue: .main
@@ -60,8 +56,13 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentPanel(_ sender: NSStatusBarButton) {
-        // 字体变化后，连同已测量的布局和图表标签一起更新。
-        if panel?.fontFamily != FanitoFont.family { panel = makePanel() }
+        panelReleaseTask?.cancel()
+        panelReleaseTask = nil
+        // 面板按需创建，字体变化后连同已测量的布局和图表标签一起更新。
+        if panel == nil || panel?.fontFamily != FanitoFont.family {
+            releasePanel()
+            panel = makePanel()
+        }
         panel?.present(from: sender)
     }
 
@@ -69,8 +70,28 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
         FanitoPanel(
             monitor: monitor, fanController: fanController, updates: updates,
             isPointerOverStatusItem: { [weak self] in self?.label?.isPointerOverStatusItem == true },
-            openSettings: { [weak self] in self?.openSettings() }
+            openSettings: { [weak self] in self?.openSettings() },
+            onDismiss: { [weak self] in self?.schedulePanelRelease() }
         )
+    }
+
+    /// 短时间内反复点开面板复用现有窗口；闲置后释放窗口及其玻璃图层和宿主视图树。
+    private func schedulePanelRelease() {
+        panelReleaseTask?.cancel()
+        panelReleaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: Self.panelIdleReleaseDelay) } catch { return }
+            guard let self, !monitor.isPanelVisible else { return }
+            releasePanel()
+        }
+    }
+
+    private func releasePanel() {
+        panelReleaseTask?.cancel()
+        panelReleaseTask = nil
+        guard let existing = panel else { return }
+        existing.close()
+        existing.contentView = nil
+        panel = nil
     }
 
     @objc private func openSettings() {
@@ -143,6 +164,7 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        panelReleaseTask?.cancel()
         LocalDiagnostics.shared.stop()
         AppLifecycleLog.recordNormalExit()
         if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
