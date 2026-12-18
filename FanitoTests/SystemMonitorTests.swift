@@ -143,6 +143,32 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertTrue(slider.isHidden)
     }
 
+    func testFanlessPanelDrawsSeparatorsOnlyBetweenSections() async throws {
+        var fanless = sample(0)
+        fanless.power.fans = []
+        fanless.power.reportedFanCount = 0
+        let date = fanless.date
+        start(ScriptedSampler([fanless]))
+        let controller = FanController(helper: helper, serviceManager: FakeServiceManager(), defaults: defaults)
+        monitor.connect(controller)
+        monitor.setPanelVisible(true)
+        defer { monitor.setPanelVisible(false) }
+        try await waitUntil { self.monitor.snapshot.date == date }
+        let content = ContentView(monitor: monitor, fanController: controller,
+                                  updates: UpdateController(bundle: Bundle(for: Self.self)), openSettings: {})
+        content.start(maxHeight: 1200)
+        defer { content.stop() }
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView as? PanelDocument)
+        XCTAssertTrue(try XCTUnwrap(document.subviews.compactMap { $0 as? FanControlSection }.first).isHidden)
+        let sections = document.subviews.filter { !$0.isHidden }
+        XCTAssertEqual(document.separators.count, sections.count - 1, "标题栏已有分隔线，第一个区块上方不应再画")
+        for line in document.separators {
+            XCTAssertTrue(sections.contains { $0.frame.maxY <= line } && sections.contains { $0.frame.minY >= line },
+                          "分隔线应夹在两个区块之间")
+        }
+    }
+
     func testNetworkReadoutKeepsBothRatesWhenUnitsChange() async throws {
         var first = sample(0)
         first.network.downloadBytesPerSecond = 38_000

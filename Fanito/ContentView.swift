@@ -135,7 +135,7 @@ final class FanitoPanel: NSPanel {
     }
 }
 
-private final class PanelDocument: NSView {
+final class PanelDocument: NSView {
     override var isFlipped: Bool { true }
     var separators: [CGFloat] = [] {
         didSet { if separators != oldValue { needsDisplay = true } }
@@ -275,24 +275,20 @@ final class ContentView: NSView {
 
     private func arrange() {
         chartHeight = temperature.frame.height
-        var bottom = fans.frame.maxY
+        // 没有风扇时风扇区隐藏，第一个区块紧接标题栏的分隔线，上方不再多画一条。
+        var bottom: CGFloat? = fans.isHidden ? nil : fans.frame.maxY
         var separators: [CGFloat] = []
-        if !temperature.isHidden {
-            separators.append(bottom + 12)
-            temperature.setFrameOrigin(NSPoint(x: 16, y: bottom + 24.5))
-            bottom = temperature.frame.maxY
+        func place(_ section: NSView, belowLine offset: CGFloat) {
+            if let bottom { separators.append(bottom + 12) }
+            section.setFrameOrigin(NSPoint(x: 16, y: bottom.map { $0 + offset } ?? 0))
+            bottom = section.frame.maxY
         }
+        if !temperature.isHidden { place(temperature, belowLine: 24.5) }
         // 首行标题自带上内边距，区块从分隔线下沿开始。
-        separators.append(bottom + 12)
-        system.setFrameOrigin(NSPoint(x: 16, y: bottom + 12.5))
-        bottom = system.frame.maxY
-        if !processes.isHidden {
-            separators.append(bottom + 12)
-            processes.setFrameOrigin(NSPoint(x: 16, y: bottom + 24.5))
-            bottom = processes.frame.maxY
-        }
+        place(system, belowLine: 12.5)
+        if !processes.isHidden { place(processes, belowLine: 24.5) }
         document.separators = separators
-        let height = ceil(bottom)
+        let height = ceil(bottom ?? 0)
         let visible = min(height, max(1, maxHeight - header.frame.height - footer.frame.height))
         let total = ceil(visible + header.frame.height + footer.frame.height)
         if document.frame.height == height && frame.height == total && scroll.frame.height == visible && window?.isVisible == true {
