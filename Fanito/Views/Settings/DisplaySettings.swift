@@ -154,6 +154,7 @@ final class DisplaySettings: SettingsPage {
             let row = rows[metric] ?? MenuMetricRow(metric, defaults: defaults)
             rows[metric] = row
             row.update(draggable: expanded, enabled: menu.enabled.contains(metric), open: opened == metric)
+            row.rule.isHidden = !expanded
             row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
             row.onBeginDrag = { [weak self] in
                 guard let motion = self?.motion, motion.isAnimating else { return }
@@ -282,11 +283,13 @@ private final class MenuMetricAnimation: NSAnimation {
 private final class MenuDisclosureButton: SettingsButton {
     private let label = SettingsLabel("", size: 12, weight: .medium, color: FanitoSettingsTheme.secondaryText)
     private let arrow = NSImageView()
+    private let restingAlpha: CGFloat = 0.72
 
     init() {
         super.init("", font: .fanito(ofSize: 12, weight: .medium),
                    size: NSSize(width: 572 + 2 * MenuMetricList.outset, height: 30),
-                   cornerRadius: 8, hoverOpacity: 0.04, faceInsetY: 3)
+                   cornerRadius: 8)
+        alphaValue = restingAlpha
         frame.origin.x = -MenuMetricList.outset
         arrow.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         arrow.contentTintColor = FanitoSettingsTheme.secondaryText
@@ -300,7 +303,28 @@ private final class MenuDisclosureButton: SettingsButton {
         label.sizeToFit()
         label.frame.origin = NSPoint(x: bounds.midX - (label.frame.width + 16) / 2, y: bounds.midY - label.frame.height / 2)
         arrow.frame = NSRect(x: label.frame.maxX + 5, y: bounds.midY - 6, width: 12, height: 12)
+        let content = label.frame.union(arrow.frame)
+        setFaceFrame(NSRect(x: content.minX - 9, y: 3, width: content.width + 18, height: bounds.height - 6))
         arrow.image = NSImage(systemSymbolName: expanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        updateOpacity()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        updateOpacity()
+    }
+
+    private func updateOpacity() {
+        let target = hovered ? 1 : restingAlpha
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            alphaValue = target
+        } else {
+            NSAnimationContext.animate(FanitoMotion.press) { alphaValue = target }
+        }
     }
 
     required init?(coder: NSCoder) { nil }
