@@ -38,6 +38,31 @@ final class AppKitPanelTests: XCTestCase {
         XCTAssertEqual(rotor.timeOffset, 0)
     }
 
+    func testNetworkWaveCancelsPendingAccelerationOnPauseAndIdle() async throws {
+        let pulse = MenuBarNetworkPulse()
+        func update(_ rate: Double, paused: Bool = false) {
+            pulse.update(.init(origin: 0, direction: .download, bytesPerSecond: rate),
+                         isPaused: paused, tint: NSColor.white.cgColor, surface: .preview)
+        }
+
+        update(1_000)
+        let initial = pulse.glyph.speed
+        update(20_000_000)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertGreaterThan(pulse.glyph.speed, initial)
+
+        update(2_000)
+        update(2_000, paused: true)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(pulse.glyph.speed, 0)
+
+        update(20_000_000)
+        update(0)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(pulse.glyph.speed, 0)
+        XCTAssertNil(pulse.glyph.animation(forKey: "wave"))
+    }
+
     func testRPMUsesOneSwiftUIHostAcrossUpdates() throws {
         let card = FanReadoutCard(frame: NSRect(x: 0, y: 0, width: 172, height: FanReadoutCard.height))
         let host = try XCTUnwrap(card.subviews.compactMap { $0 as? NSHostingView<NumericReadout> }.first)
