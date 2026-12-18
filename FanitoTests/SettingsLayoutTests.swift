@@ -115,6 +115,37 @@ final class SettingsLayoutTests: XCTestCase {
         checkCollapsed(MenuBarValue.allCases.filter { $0 != .storage })
     }
 
+    func testMenuStyleChangePreservesOtherPreviewsAndUpdatesTemperatureIcon() throws {
+        defaults.set("temperature", forKey: PreferenceKey.menuBarValue)
+        defaults.set(true, forKey: MenuBarValue.network.visibilityKey)
+        let page = DisplaySettings(monitor: monitor, fanController: controller,
+                                   updates: UpdateController(bundle: Bundle(for: Self.self)))
+        page.refresh(defaults: defaults)
+        func children(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(children) }
+        func button(_ title: String) throws -> NSButton {
+            try XCTUnwrap(children(page).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        func stylePreview(_ style: MenuBarDisplayStyle, _ metric: MenuBarValue) throws -> MenuBarStrip {
+            let tile = try button(style.title(for: metric))
+            return try XCTUnwrap(tile.subviews.compactMap { $0 as? MenuBarStrip }.first)
+        }
+        let bar = try XCTUnwrap(children(page).compactMap { $0 as? MenuBarStrip }.first)
+        try button(FanitoLocalization.string("Show more")).performClick(nil)
+        bar.onSelect?(.temperature)
+        bar.onSelect?(.network)
+        let network = try stylePreview(.stacked, .network)
+        try button(MenuBarDisplayStyle.value.title(for: .temperature)).performClick(nil)
+        page.refresh(defaults: defaults)
+        XCTAssertEqual(MenuBarPreferences(defaults).style(for: .temperature), .value)
+        XCTAssertTrue(try stylePreview(.stacked, .network) === network, "切换温度样式不应重启网速预览")
+
+        let temperature = try stylePreview(.iconValue, .temperature)
+        let before = try XCTUnwrap(temperature.image)
+        MenuBarPreferences(defaults).setEnabled(true, for: .fanSpeed, defaults: defaults)
+        page.refresh(defaults: defaults)
+        XCTAssertFalse(try stylePreview(.iconValue, .temperature).image === before, "开启风扇转速后，温度图标应立即更新")
+    }
+
     func testMenuMetricsStayOpenIndependently() async throws {
         defaults.set("network", forKey: PreferenceKey.menuBarValue)
         defaults.set(true, forKey: MenuBarValue.disk.visibilityKey)

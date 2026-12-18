@@ -61,14 +61,18 @@ final class DisplaySettings: SettingsPage {
         if let previous = preferences, previous.order == settings.order, let preview {
             preview.update(items: items)
             preferences = settings
-            if previous.menu != settings.menu {
-                let reordered = previous.menu.enabled != settings.menu.enabled
+            let reordered = previous.menu.enabled != settings.menu.enabled
+            if reordered || previous.menu.order != settings.menu.order {
                 layoutMetrics(settings.menu, defaults: defaults, animated: reordered && expanded, reorder: reordered)
-            } else {
-                for row in rows.values where row.isOpen {
-                    for case let tile as DisplayStyleButton in row.details.subviews {
-                        tile.update(item: reading(row.metric, tile.option, settings.menu))
-                    }
+            }
+            // 风扇转速的开关也会改变温度图标，复用卡片时同步刷新内容。
+            for row in rows.values where row.isOpen {
+                for case let tile as DisplayStyleButton in row.details.subviews {
+                    tile.update(item: reading(row.metric, tile.option, settings.menu),
+                                selected: settings.menu.style(for: row.metric) == tile.option)
+                }
+                if previous.menu != settings.menu {
+                    row.updatePicker(settings.menu)
                 }
             }
             guard previous != settings else { return }
@@ -136,7 +140,7 @@ final class DisplaySettings: SettingsPage {
             let row = rows[metric] ?? MenuMetricRow(metric, defaults: defaults)
             rows[metric] = row
             // 只开合其他行时，保留已有卡片和正在播放的预览。
-            let reuseDetails = animated && row.draggable == draggable && row.targetHeight > 0
+            let reuseDetails = row.draggable == draggable && row.targetHeight > 0
             row.update(draggable: draggable, enabled: menu.enabled.contains(metric))
             row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
             row.onBeginDrag = { [weak self] in
@@ -405,6 +409,16 @@ private final class MenuMetricRow: NSView {
         toggle.state = enabled ? .on : .off
         window?.invalidateCursorRects(for: self)
         needsDisplay = true
+    }
+
+    func updatePicker(_ menu: MenuBarPreferences) {
+        guard let picker = details.subviews.last as? FanitoMenuPicker else { return }
+        switch metric {
+        case .fanSpeed: picker.updateSelection(MenuBarFanValue.allCases.firstIndex(of: menu.fan))
+        case .memory, .storage:
+            picker.updateSelection(MenuBarCapacity.allCases.firstIndex(of: metric == .memory ? menu.memory : menu.storage))
+        default: break
+        }
     }
 
     private func updateAccessory(enabled: Bool) {
@@ -680,7 +694,7 @@ private final class DisplayStyleButton: SettingsButton {
     override var isFlipped: Bool { true }
     let option: MenuBarDisplayStyle
     private let strip: MenuBarStrip
-    private let selected: Bool
+    private var selected: Bool
 
     init(item: MenuBarStrip.Item, option: MenuBarDisplayStyle, selected: Bool, width: CGFloat) {
         self.option = option
@@ -693,12 +707,18 @@ private final class DisplayStyleButton: SettingsButton {
         setAccessibilitySelected(selected)
         strip.contentTintColor = FanitoSettingsTheme.primaryText
         addSubview(strip)
-        update(item: item)
+        update(item: item, selected: selected)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func update(item: MenuBarStrip.Item) {
+    func update(item: MenuBarStrip.Item, selected: Bool) {
+        if self.selected != selected {
+            self.selected = selected
+            font = .fanito(ofSize: 12, weight: selected ? .medium : .regular)
+            setAccessibilitySelected(selected)
+            needsDisplay = true
+        }
         strip.update(items: [item])
         strip.frame.size.width = min(bounds.width - 20, strip.image?.size.width ?? 0)
         strip.setFrameOrigin(NSPoint(x: (bounds.midX - strip.frame.width / 2).rounded(), y: 23 - strip.frame.height / 2))
