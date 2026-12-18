@@ -252,7 +252,7 @@ class SettingsButton: FanitoButton {
     private lazy var face = NSHostingView(rootView: label)
 
     init(_ title: String, font: NSFont, size: NSSize, cornerRadius: CGFloat = 4, hoverOpacity: Double = 0.06,
-         flatStyle: FlatStyle? = nil, isMenu: Bool = false) {
+         flatStyle: FlatStyle? = nil, isMenu: Bool = false, faceInsetY: CGFloat = 0) {
         self.cornerRadius = cornerRadius
         self.hoverOpacity = hoverOpacity
         self.flatStyle = flatStyle
@@ -266,6 +266,7 @@ class SettingsButton: FanitoButton {
         action = #selector(pressed)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self))
         installFace(face)
+        face.frame = bounds.insetBy(dx: 0, dy: faceInsetY)
     }
 
     required init?(coder: NSCoder) { nil }

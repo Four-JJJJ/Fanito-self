@@ -87,6 +87,61 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertEqual(networkSwitch()?.state, .on)
     }
 
+    func testMenuDragCommitsOnlyOnDropInsideList() async throws {
+        let page = DisplaySettings(monitor: monitor, fanController: controller,
+                                   updates: UpdateController(bundle: Bundle(for: Self.self)))
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: 0, width: 640, height: 640),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let content = SettingsView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView = content
+        content.page = page
+        page.refresh(defaults: defaults)
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func children(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(children) }
+        let menu = try XCTUnwrap(page.subviews.first as? FanitoFormSection)
+        let button = try XCTUnwrap(children(menu).compactMap { $0 as? NSButton }
+            .first { $0.title == FanitoLocalization.string("Show more") })
+        button.performClick(nil)
+        try await Task.sleep(for: .milliseconds(350))
+        func point(_ metric: MenuBarValue) throws -> NSPoint {
+            let label = metric.title(language: FanitoLocalization.currentLanguage)
+            let row = try XCTUnwrap(children(menu).compactMap { $0 as? FanitoSwitch }
+                .first { $0.accessibilityLabel() == label }?.superview)
+            return row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        }
+        func send(_ type: NSEvent.EventType, _ location: NSPoint) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        let original = MenuBarPreferences(defaults).order
+        let first = try point(original[0])
+        let third = try point(original[2])
+        try send(.leftMouseDown, first)
+        try send(.leftMouseDragged, third)
+        XCTAssertEqual(MenuBarPreferences(defaults).order, original)
+        try send(.leftMouseUp, NSPoint(x: -1, y: third.y))
+        XCTAssertEqual(MenuBarPreferences(defaults).order, original)
+        try send(.leftMouseDown, first)
+        try send(.leftMouseDragged, third)
+        try send(.leftMouseDragged, first)
+        try send(.leftMouseUp, first)
+        XCTAssertEqual(MenuBarPreferences(defaults).order, original)
+
+        try send(.leftMouseDown, first)
+        try send(.leftMouseDragged, third)
+        try send(.leftMouseUp, third)
+        let moved = MenuBarPreferences(defaults).order
+        XCTAssertEqual(moved[2], original[0])
+        XCTAssertEqual(moved.filter { $0 != original[0] }, Array(original.dropFirst()))
+        page.refresh(defaults: defaults)
+        try send(.leftMouseDown, try point(original[0]))
+        try send(.leftMouseDragged, first)
+        try send(.leftMouseUp, first)
+        XCTAssertEqual(MenuBarPreferences(defaults).order, original)
+    }
+
     func testMenuDisclosureRespondsToMouseAfterExpansion() async throws {
         let page = DisplaySettings(monitor: monitor, fanController: controller,
                                    updates: UpdateController(bundle: Bundle(for: Self.self)))

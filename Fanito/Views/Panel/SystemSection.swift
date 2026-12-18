@@ -102,18 +102,7 @@ final class SystemSection: NSView, NSDraggingSource {
             block.ghost = id == dragging
             let next = NSRect(x: CGFloat(index % 2) * (width + spacing) - 12,
                               y: CGFloat(index / 2) * (height + spacing), width: width, height: height)
-            guard next != block.frame else { continue }
-            let origin = block.layer?.presentation()?.frame.origin ?? block.frame.origin
-            block.frame = next
-            guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { continue }
-            let slide = CASpringAnimation(keyPath: "position")
-            slide.isAdditive = true
-            slide.fromValue = NSValue(point: NSPoint(x: origin.x - next.minX, y: origin.y - next.minY))
-            slide.toValue = NSValue(point: .zero)
-            slide.stiffness = 158
-            slide.damping = 23
-            slide.duration = 0.5
-            block.layer?.add(slide, forKey: "reorder")
+            FanitoMotion.reorder(block, to: next, animated: animated)
         }
     }
 

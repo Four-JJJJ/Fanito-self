@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 final class DisplaySettings: SettingsPage {
     private struct Preferences: Equatable {
@@ -33,7 +34,7 @@ final class DisplaySettings: SettingsPage {
     private let body = MenuMetricList(frame: .zero)
     private let more = MenuDisclosureButton()
     private var rows: [MenuBarValue: MenuMetricRow] = [:]
-    private var motion: MenuDisclosureAnimation?
+    private var motion: MenuMetricAnimation?
     private let menuCount = SettingsLabel("", size: 12, color: FanitoSettingsTheme.secondaryText)
     private let dragHint = SettingsLabel(FanitoLocalization.string("Drag to reorder"), size: 11,
                                          color: FanitoSettingsTheme.secondaryText)
@@ -101,7 +102,9 @@ final class DisplaySettings: SettingsPage {
         menu.addSubview(dragHint)
         menuSection = menu
         body.clipsToBounds = true
-        body.frame.size.width = 572
+        // 悬停底色伸进卡片内边距，行内容和分隔线保持原来的对齐位置。
+        body.frame = list.bounds.insetBy(dx: -14, dy: 0)
+        body.bounds.origin.x = body.frame.minX
         list.subviews = [body, more]
         layoutMetrics(settings.menu, defaults: defaults)
         let temperature = BlockCell(title: FanitoLocalization.string("Temperature"), symbol: "thermometer.medium",
@@ -152,7 +155,12 @@ final class DisplaySettings: SettingsPage {
             rows[metric] = row
             row.update(draggable: expanded, enabled: menu.enabled.contains(metric), open: opened == metric)
             row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
-            row.onMove = { target in menu.move(metric, to: target, defaults: defaults) }
+            row.onBeginDrag = { [weak self] in
+                guard let motion = self?.motion, motion.isAnimating else { return }
+                motion.stop()
+                motion.currentProgress = 1
+            }
+            row.onMove = { index in menu.move(metric, to: menu.order[index], defaults: defaults) }
             if row.superview == nil {
                 body.addSubview(row)
                 body.addSubview(row.details)
@@ -195,18 +203,14 @@ final class DisplaySettings: SettingsPage {
             }
             let height = startHeight + (targetHeight - startHeight) * progress
             body.frame.size.height = height
-            more.frame.origin.y = height + 3
+            more.frame.origin.y = height + 2
             list.frame.size.height = more.frame.maxY
             section.layoutRows()
             if section.superview != nil { updateLayout(animated: false, animateWindow: false) {} }
         }
         if animated, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let transition = MenuDisclosureAnimation(duration: 0.2, animationCurve: .easeInOut)
-            transition.animationBlockingMode = .nonblocking
-            transition.frameRate = 0
-            transition.step = step
-            motion = transition
-            transition.start()
+            motion = MenuMetricAnimation(duration: 0.2, curve: .easeInOut, step: step)
+            motion?.start()
         } else {
             step(1)
         }
@@ -254,13 +258,22 @@ final class DisplaySettings: SettingsPage {
     }
 }
 
-private final class MenuDisclosureAnimation: NSAnimation {
-    var step: ((CGFloat) -> Void)?
+private final class MenuMetricAnimation: NSAnimation {
+    private let step: (CGFloat) -> Void
+
+    init(duration: TimeInterval, curve: NSAnimation.Curve, step: @escaping (CGFloat) -> Void) {
+        self.step = step
+        super.init(duration: duration, animationCurve: curve)
+        animationBlockingMode = .nonblocking
+        frameRate = 0
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override var currentProgress: NSAnimation.Progress {
         didSet {
             MainActor.assumeIsolated {
-                step?(currentProgress == 1 ? 1 : CGFloat(currentValue))
+                step(currentProgress == 1 ? 1 : CGFloat(currentValue))
             }
         }
     }
@@ -271,7 +284,10 @@ private final class MenuDisclosureButton: SettingsButton {
     private let arrow = NSImageView()
 
     init() {
-        super.init("", font: .fanito(ofSize: 12, weight: .medium), size: NSSize(width: 572, height: 30))
+        super.init("", font: .fanito(ofSize: 12, weight: .medium),
+                   size: NSSize(width: 572 + 2 * MenuMetricList.outset, height: 30),
+                   cornerRadius: 8, hoverOpacity: 0.04, faceInsetY: 3)
+        frame.origin.x = -MenuMetricList.outset
         arrow.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         arrow.contentTintColor = FanitoSettingsTheme.secondaryText
         addSubview(label)
@@ -291,13 +307,15 @@ private final class MenuDisclosureButton: SettingsButton {
 }
 
 private final class MenuMetricList: NSView {
+    static let outset: CGFloat = 8
     override var isFlipped: Bool { true }
 }
 
 private final class MenuMetricRow: NSView {
     let metric: MenuBarValue
     var onClick: (() -> Void)?
-    var onMove: ((MenuBarValue) -> Void)?
+    var onBeginDrag: (() -> Void)?
+    var onMove: ((Int) -> Void)?
     private let toggle: FanitoSwitch
     private var draggable = false
     private let icon = NSImageView()
@@ -307,10 +325,12 @@ private final class MenuMetricRow: NSView {
     let rule = NSBox(frame: NSRect(x: 0, y: 0, width: 572, height: 0.5))
     var targetHeight: CGFloat = 0
     private var start: NSPoint?
-    private var hovered = false
-    private var dragging = false
-    private var insertion: CGFloat? { didSet { needsDisplay = true } }
-    private weak var destination: MenuMetricRow?
+    private var hover: CGFloat = 0 { didSet { needsDisplay = true } }
+    private var hoverMotion: MenuMetricAnimation?
+    private var lift: NSBox?
+    private var dragging: Bool { lift != nil }
+    private var originalY: CGFloat = 0
+    private var grabOffset: CGFloat = 0
     override var isFlipped: Bool { true }
 
     init(_ metric: MenuBarValue, defaults: UserDefaults) {
@@ -318,7 +338,8 @@ private final class MenuMetricRow: NSView {
         let title = metric.title(language: FanitoLocalization.currentLanguage)
         label = SettingsLabel(title)
         toggle = FanitoSwitch(isOn: false) { defaults.set($0, forKey: metric.visibilityKey) }
-        super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 38))
+        super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 38).insetBy(dx: -MenuMetricList.outset, dy: 0))
+        bounds.origin.x = frame.minX
         details.clipsToBounds = true
         rule.boxType = .custom
         rule.borderWidth = 0
@@ -366,54 +387,129 @@ private final class MenuMetricRow: NSView {
         return hit.isDescendant(of: toggle) ? hit : self
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
-    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
+
+    private func setHovered(_ hovered: Bool) {
+        hoverMotion?.stop()
+        let from = hover
+        let to: CGFloat = hovered ? 1 : 0
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            hover = to
+        } else {
+            hoverMotion = MenuMetricAnimation(duration: 0.12, curve: .easeOut) { [weak self] progress in
+                self?.hover = from + (to - from) * progress
+            }
+            hoverMotion?.start()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        start = event.locationInWindow
+        grabOffset = convert(event.locationInWindow, from: nil).y
+    }
 
     override func mouseDragged(with event: NSEvent) {
         guard draggable, let start, let list = superview, dragging || abs(event.locationInWindow.y - start.y) > 3 else { return }
-        dragging = true
-        list.autoscroll(with: event)
-        let point = list.convert(event.locationInWindow, from: nil)
-        let rows = list.subviews.compactMap { $0 as? MenuMetricRow }.sorted { $0.frame.minY < $1.frame.minY }
-        destination?.insertion = nil
-        destination = rows.last { $0.frame.minY <= point.y } ?? rows.first
-        if let destination, destination !== self {
-            destination.insertion = destination.frame.minY < frame.minY ? 0 : bounds.height - 2
+        if !dragging {
+            onBeginDrag?()
+            originalY = frame.minY
+            liftRow(in: list)
         }
+        if window?.isKeyWindow == true { NSCursor.closedHand.set() }
+        list.autoscroll(with: event)
+        let y = list.convert(event.locationInWindow, from: nil).y - grabOffset
+        arrange(in: list, at: y, dropping: false)
     }
 
     override func mouseUp(with event: NSEvent) {
-        let target = destination
-        destination?.insertion = nil
-        destination = nil
-        start = nil
-        if dragging {
-            dragging = false
-            if let target, let list = superview, list.bounds.contains(list.convert(event.locationInWindow, from: nil)) {
-                onMove?(target.metric)
+        defer { start = nil }
+        guard dragging, let list = superview else {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+            return
+        }
+        let point = list.convert(event.locationInWindow, from: nil)
+        let inside = list.bounds.contains(point) && (frame.minX...frame.maxX).contains(point.x)
+        let index = arrange(in: list, at: inside ? point.y - grabOffset : originalY, dropping: true)
+        let backdrop = lift
+        lift = nil
+        rule.isHidden = false
+        needsDisplay = true
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            backdrop?.removeFromSuperview()
+        } else {
+            NSAnimationContext.animate(FanitoMotion.press) { backdrop?.alphaValue = 0 } completion: {
+                backdrop?.removeFromSuperview()
             }
-        } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
-            onClick?()
+        }
+        setHovered(frame.contains(point))
+        window?.invalidateCursorRects(for: self)
+        if inside { onMove?(index) }
+    }
+
+    private var fullHeight: CGFloat { frame.height + details.frame.height }
+
+    // 排除正在拖的行，用其余各行的完整高度计算插入点，避免让位动画反过来改变目标。
+    @discardableResult
+    private func arrange(in list: NSView, at y: CGFloat, dropping: Bool) -> Int {
+        let others = list.subviews.compactMap { $0 as? MenuMetricRow }
+            .filter { $0 !== self }.sorted { $0.frame.minY < $1.frame.minY }
+        var offset: CGFloat = 0
+        var slot: CGFloat = 0
+        var index = 0
+        for row in others {
+            let before = y >= offset + row.fullHeight / 2
+            row.place(at: before ? offset : offset + fullHeight, animated: true)
+            offset += row.fullHeight
+            if before {
+                index += 1
+                slot = offset
+            }
+        }
+        place(at: dropping ? slot : min(max(y, 0), offset), animated: dropping)
+        return index
+    }
+
+    private func place(at y: CGFloat, animated: Bool) {
+        guard frame.minY != y else { return }
+        let delta = y - frame.minY
+        for view in [self, details, rule, lift].compactMap({ $0 }) {
+            FanitoMotion.reorder(view, to: view.frame.offsetBy(dx: 0, dy: delta), animated: animated)
         }
     }
 
+    private func liftRow(in list: NSView) {
+        let backdrop = NSBox(frame: NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: fullHeight))
+        backdrop.boxType = .custom
+        backdrop.fillColor = FanitoSettingsTheme.popover
+        backdrop.borderColor = FanitoSettingsTheme.primaryText.opacity(0.1)
+        backdrop.borderWidth = 0.5
+        backdrop.cornerRadius = 8
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.shadowBlurRadius = 6
+        backdrop.shadow = shadow
+        lift = backdrop
+        rule.isHidden = true
+        list.addSubview(backdrop)
+        list.addSubview(self, positioned: .above, relativeTo: backdrop)
+        list.addSubview(details, positioned: .above, relativeTo: self)
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        if hovered {
-            FanitoSettingsTheme.primaryText.opacity(0.04).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        if hover > 0 && !dragging {
+            FanitoSettingsTheme.primaryText.opacity(0.04 * hover).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 3), xRadius: 8, yRadius: 8).fill()
         }
         if draggable {
-            FanitoSettingsTheme.secondaryText.opacity(hovered ? 0.95 : 0.48).setFill()
+            FanitoSettingsTheme.secondaryText.opacity(dragging ? 1 : 0.48 + 0.47 * hover).setFill()
             for x in [4, 10] {
                 for y in [13, 19, 25] {
                     NSBezierPath(ovalIn: NSRect(x: x - 1, y: y - 1, width: 2, height: 2)).fill()
                 }
             }
-        }
-        if let insertion {
-            NSColor.controlAccentColor.setFill()
-            NSRect(x: 0, y: insertion, width: bounds.width, height: 2).fill()
         }
     }
 }

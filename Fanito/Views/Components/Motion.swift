@@ -6,6 +6,24 @@ enum FanitoMotion {
     static let standard = Animation.spring(response: 0.32, dampingFraction: 0.86)
     static let disclosure = Animation.spring(response: 0.3, dampingFraction: 0.9)
 
+    static func reorder(_ view: NSView, to next: NSRect, animated: Bool) {
+        guard view.frame != next else { return }
+        let origin = view.layer?.presentation()?.frame.origin ?? view.frame.origin
+        view.frame = next
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            view.layer?.removeAnimation(forKey: "reorder")
+            return
+        }
+        let slide = CASpringAnimation(keyPath: "position")
+        slide.isAdditive = true
+        slide.fromValue = NSValue(point: NSPoint(x: origin.x - next.minX, y: origin.y - next.minY))
+        slide.toValue = NSValue(point: .zero)
+        slide.stiffness = 158
+        slide.damping = 23
+        slide.duration = 0.5
+        view.layer?.add(slide, forKey: "reorder")
+    }
+
     static func applyDisclosure(_ view: NSView, shown: Bool) {
         let size = view.frame.size
         let scale: CGFloat = shown ? 1 : 0.985
