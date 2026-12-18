@@ -1,0 +1,2 @@
+# Artideck 保存文档时会在末尾补空行，不让它拦住发版前的空白检查
+.artideck/** -whitespace
