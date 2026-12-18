@@ -104,7 +104,7 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
             let head = phase + CGFloat(lane + 1) * 0.303
             func time(_ lag: CGFloat) -> CGFloat { head - lag - floor(head - lag) }
             if echo {
-                packet(time(0.619), length: 0.087, width: 3.2654, opacity: 0.88)
+                packet(time(0.619), length: 0.087, width: 2.8034, opacity: 0.88)
                 continue
             }
             // 两条外侧光纤在合流处淡出，避免三条线叠亮。
@@ -112,22 +112,22 @@ final class MenuBarNetworkPulse: MenuBarMotionLayer {
             path.move(to: point(0))
             for step in 1...36 { path.addLine(to: point(CGFloat(step) / 36)) }
             if lane == 0 {
-                stroke(path, 2.2, 0.42)
+                stroke(path, 1.8, 0.34)
             } else {
                 context.saveGState()
                 context.addPath(path)
-                context.setLineWidth(2.2)
+                context.setLineWidth(1.8)
                 context.replacePathWithStrokedPath()
                 context.clip()
                 let gradient = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(),
-                                          colorComponents: [1, 0.42, 1, 0], locations: [0, 1], count: 2)!
+                                          colorComponents: [1, 0.34, 1, 0], locations: [0, 1], count: 2)!
                 context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: point(0.62).y),
                                            end: CGPoint(x: 0, y: point(0.74).y), options: .drawsBeforeStartLocation)
                 context.restoreGState()
             }
-            packet(time(0), length: 0.129, width: 4.4, opacity: 1)
-            packet(time(0.244), length: 0.052, width: 3.5137, opacity: 0.75)
-            for (t, radius, opacity) in [(time(0), 2.1505, 0.94), (time(0.404), 1.537, 0.5)] {
+            packet(time(0), length: 0.129, width: 3.7, opacity: 1)
+            packet(time(0.244), length: 0.052, width: 3.0027, opacity: 0.75)
+            for (t, radius, opacity) in [(time(0), 1.8355, 0.94), (time(0.404), 1.327, 0.5)] {
                 let center = point(t)
                 let light = fade(t, edge: 0.145) * opacity
                 context.setShadow(offset: .zero, blur: 2.6, color: CGColor(gray: 1, alpha: light * 0.5))
