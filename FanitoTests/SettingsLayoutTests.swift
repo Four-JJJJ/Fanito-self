@@ -87,6 +87,63 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertEqual(networkSwitch()?.state, .on)
     }
 
+    func testMenuDisclosureRespondsToMouseAfterExpansion() async throws {
+        let page = DisplaySettings(monitor: monitor, fanController: controller,
+                                   updates: UpdateController(bundle: Bundle(for: Self.self)))
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: 0, width: 640, height: 640),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let content = SettingsView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView = content
+        content.page = page
+        page.heightDidChange = { [weak window] height, animate in
+            guard let window else { return }
+            var frame = window.frame
+            frame.size.height = min(640, height)
+            frame.origin.y = window.frame.maxY - frame.height
+            window.setFrame(frame, display: true, animate: animate && window.isVisible)
+        }
+        page.refresh(defaults: defaults)
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func children(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(children) }
+        func click(_ key: String) throws {
+            let button = try XCTUnwrap(children(page).compactMap { $0 as? NSButton }
+                .first { $0.title == FanitoLocalization.string(key) })
+            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let hit = content.hitTest(content.convert(point, from: nil))
+            // performClick 会绕过父视图的命中测试，按钮即使点不到也能通过。
+            XCTAssertTrue(hit === button, "点击 \(key) 没有命中按钮")
+            guard hit === button else { return }
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            window.postEvent(try event(.leftMouseUp), atStart: true)
+            window.sendEvent(try event(.leftMouseDown))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        try click("Show more")
+        try await Task.sleep(for: .milliseconds(500))
+        page.scroll(NSPoint(x: 0, y: page.bounds.maxY))
+        try click("Show less")
+        try await Task.sleep(for: .milliseconds(500))
+        // 第二轮在动画还没结束时反向点击。
+        try click("Show more")
+        try await Task.sleep(for: .milliseconds(80))
+        try click("Show less")
+        try await Task.sleep(for: .milliseconds(60))
+        try click("Show more")
+        try await Task.sleep(for: .milliseconds(500))
+        try click("Show less")
+        try await Task.sleep(for: .milliseconds(500))
+        let menu = try XCTUnwrap(page.subviews.first as? FanitoFormSection)
+        XCTAssertTrue(children(menu).compactMap { $0 as? NSButton }.contains { $0.title == FanitoLocalization.string("Show more") })
+        XCTAssertFalse(children(menu).compactMap { $0 as? FanitoSwitch }.contains {
+            $0.accessibilityLabel() == MenuBarValue.network.title(language: FanitoLocalization.currentLanguage)
+        })
+    }
+
     func testGeneralRefreshPreservesFontPicker() throws {
         let page = GeneralSettings(monitor: monitor, fanController: controller,
                                    updates: UpdateController(bundle: Bundle(for: Self.self)))

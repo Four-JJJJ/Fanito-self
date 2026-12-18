@@ -34,7 +34,7 @@ class SettingsPage: NSView {
     let monitor: SystemMonitor
     let fanController: FanController
     let updates: UpdateController
-    var heightDidChange: ((CGFloat) -> Void)?
+    var heightDidChange: ((CGFloat, Bool) -> Void)?
     override var isFlipped: Bool { true }
 
     init(monitor: SystemMonitor, fanController: FanController, updates: UpdateController) {
@@ -57,7 +57,7 @@ class SettingsPage: NSView {
     }
 
     func updateLayout(animated: Bool = true, animation: Animation = FanitoMotion.standard,
-                      changes: () -> Void, completion: (() -> Void)? = nil) {
+                      animateWindow: Bool = true, changes: () -> Void, completion: (() -> Void)? = nil) {
         var targetHeight: CGFloat = 0
         func update() {
             changes()
@@ -77,7 +77,7 @@ class SettingsPage: NSView {
         }
         guard frame.height != targetHeight else { return }
         frame.size.height = targetHeight
-        heightDidChange?(targetHeight)
+        heightDidChange?(targetHeight, animateWindow)
     }
 }
 

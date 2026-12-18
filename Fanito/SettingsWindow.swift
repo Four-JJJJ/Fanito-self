@@ -126,7 +126,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         case .general: GeneralSettings(monitor: monitor, fanController: fanController, updates: updates)
         case .about: AboutSettings(monitor: monitor, fanController: fanController, updates: updates)
         }
-        page.heightDidChange = { [weak self] height in self?.resize(to: height) }
+        page.heightDidChange = { [weak self] height, animate in self?.resize(to: height, animated: animate) }
         settingsView.page = page
         page.didShow()
         page.refresh()
@@ -166,7 +166,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     // 短页随内容收缩，长页限高滚动，切换时保持工具栏原地不动。
-    private func resize(to height: CGFloat) {
+    private func resize(to height: CGFloat, animated: Bool = true) {
         guard let window = loadedWindow else { return }
         let top = window.frame.maxY
         let rect = NSRect(x: 0, y: 0, width: 640, height: min(640, height))
@@ -178,7 +178,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         frame = window.constrainFrameRect(frame, to: window.screen)
         guard window.frame != frame else { return }
-        window.setFrame(frame, display: true, animate: window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let animate = animated && window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        window.setFrame(frame, display: true, animate: animate)
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
