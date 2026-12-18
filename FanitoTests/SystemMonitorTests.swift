@@ -339,6 +339,34 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertEqual(reordered.style(for: .temperature), .graphValue)
     }
 
+    func testMenuBarDefaultsToTemperatureWithoutOverridingSavedChoices() {
+        MenuBarPreferences.pinDefaultMetric(defaults)
+        XCTAssertEqual(MenuBarPreferences(defaults).visible, [.temperature])
+        MenuBarPreferences(defaults).setEnabled(true, for: .cpu, defaults: defaults)
+        MenuBarPreferences.pinDefaultMetric(defaults)
+        XCTAssertEqual(MenuBarPreferences(defaults).visible, [.temperature, .cpu], "新用户开启其他指标后，温度仍应保持开启")
+
+        // 旧版和 1.6.0 存下的任何菜单栏设置都表示用户看着风扇转速改过，默认不能被换掉。
+        let saved: [(String, Any)] = [
+            (PreferenceKey.menuBarStyle, "graphValue"), (PreferenceKey.menuBarFanValue, "average"),
+            (PreferenceKey.menuBarOrder, ["power", "fanSpeed"]), (MenuBarValue.cpu.visibilityKey, true),
+            (MenuBarValue.fanSpeed.styleKey, "value"), (MenuBarValue.memory.capacityKey, "percent"),
+        ]
+        for (key, value) in saved {
+            defaults.removePersistentDomain(forName: suite)
+            defaults.set(value, forKey: key)
+            MenuBarPreferences.pinDefaultMetric(defaults)
+            XCTAssertTrue(MenuBarPreferences(defaults).enabled.contains(.fanSpeed), "\(key) 已保存时应保留风扇转速")
+            XCTAssertFalse(MenuBarPreferences(defaults).enabled.contains(.temperature), "\(key) 已保存时不应自动加上温度")
+        }
+
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set("power", forKey: PreferenceKey.menuBarValue)
+        MenuBarPreferences.pinDefaultMetric(defaults)
+        XCTAssertEqual(defaults.string(forKey: PreferenceKey.menuBarValue), "power")
+        XCTAssertEqual(MenuBarPreferences(defaults).visible, [.power])
+    }
+
     func testMenuOrderKeepsExistingReadingsAheadOfNewOnes() {
         let saved = ["fanSpeed", "power", "cpu", "temperature", "network"]
         defaults.set(saved, forKey: PreferenceKey.menuBarOrder)
@@ -611,6 +639,8 @@ final class SystemMonitorTests: XCTestCase {
 
     func testAlertCrossingsRequestOnlyOutstandingRechecks() async throws {
         defaults.set(true, forKey: PreferenceKey.notificationAlerts)
+        // 菜单栏显示温度时每次都实时读取，这里只看告警触发的复查。
+        defaults.set(MenuBarValue.fanSpeed.rawValue, forKey: PreferenceKey.menuBarValue)
         var high = sample(0, cpu: 95)
         high.volumes = [VolumeUsage(mountPath: "/", format: nil, totalBytes: 100, availableBytes: 1)]
         let sampler = ScriptedSampler([high, sample(2), sample(4)])

@@ -21,6 +21,7 @@ final class FanitoAppDelegate: NSObject, NSApplicationDelegate {
         monitor.$showsLiveData.sink { [weak fanController] in
             fanController?.setShowsLiveData($0)
         }.store(in: &subscriptions)
+        MenuBarPreferences.pinDefaultMetric()
         applyPreferences()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {

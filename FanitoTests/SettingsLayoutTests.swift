@@ -233,6 +233,7 @@ final class SettingsLayoutTests: XCTestCase {
     }
 
     func testMenuDragCommitsOnlyOnDropInsideList() async throws {
+        defaults.set(true, forKey: MenuBarValue.fanSpeed.visibilityKey)
         defaults.set(true, forKey: MenuBarValue.temperature.visibilityKey)
         defaults.set(true, forKey: MenuBarValue.power.visibilityKey)
         let page = DisplaySettings(monitor: monitor, fanController: controller,

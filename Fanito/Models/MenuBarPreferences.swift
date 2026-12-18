@@ -94,7 +94,7 @@ struct MenuBarPreferences: Equatable {
         memory = defaults.string(forKey: MenuBarValue.memory.capacityKey).flatMap(MenuBarCapacity.init) ?? .used
         storage = defaults.string(forKey: MenuBarValue.storage.capacityKey).flatMap(MenuBarCapacity.init) ?? .available
         // 升级时只给原来选中的指标继承样式，显式关闭后不能再被旧值打开。
-        let previous = defaults.string(forKey: PreferenceKey.menuBarValue).flatMap(MenuBarValue.init) ?? .fanSpeed
+        let previous = defaults.string(forKey: PreferenceKey.menuBarValue).flatMap(MenuBarValue.init) ?? .temperature
         let oldStyle = defaults.string(forKey: PreferenceKey.menuBarStyle)
         for metric in order {
             if defaults.object(forKey: metric.visibilityKey) as? Bool ?? (previous == metric) {
@@ -110,6 +110,16 @@ struct MenuBarPreferences: Equatable {
     }
 
     var visible: [MenuBarValue] { order.filter(enabled.contains) }
+
+    /// 启动时写下默认指标：动过菜单栏设置的沿用当时的风扇转速，全新安装默认温度。
+    /// 必须先落盘，否则新用户一开别的指标就会被当成改过设置，默认跳回风扇转速。
+    static func pinDefaultMetric(_ defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: PreferenceKey.menuBarValue) == nil else { return }
+        let keys = [PreferenceKey.menuBarStyle, PreferenceKey.menuBarFanValue, PreferenceKey.menuBarOrder]
+            + MenuBarValue.allCases.flatMap { [$0.visibilityKey, $0.styleKey, $0.capacityKey] }
+        let customized = keys.contains { defaults.object(forKey: $0) != nil }
+        defaults.set((customized ? MenuBarValue.fanSpeed : .temperature).rawValue, forKey: PreferenceKey.menuBarValue)
+    }
 
     func style(for metric: MenuBarValue) -> MenuBarDisplayStyle {
         styles[metric] ?? metric.styles[0]
