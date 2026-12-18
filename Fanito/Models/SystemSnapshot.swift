@@ -159,6 +159,8 @@ nonisolated struct VolumeUsage: Identifiable, Sendable {
 }
 
 nonisolated struct DiskActivity: Sendable {
+    var hasReadRate = false
+    var hasWriteRate = false
     var readBytesPerSecond: Double = 0
     var writeBytesPerSecond: Double = 0
     var readOperationsPerSecond: Double = 0

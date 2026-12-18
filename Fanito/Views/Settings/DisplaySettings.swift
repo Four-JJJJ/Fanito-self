@@ -2,9 +2,7 @@ import AppKit
 
 final class DisplaySettings: SettingsPage {
     private struct Preferences: Equatable {
-        let shown: MenuBarValue
-        let style: MenuBarDisplayStyle
-        let fanValue: MenuBarFanValue
+        let menu: MenuBarPreferences
         let order: [SystemBlockID]
         let visible: Set<SystemBlockID>
         /// 面板里的温度图和 CPU 占用排行，没存过时显示
@@ -18,9 +16,7 @@ final class DisplaySettings: SettingsPage {
         }
 
         init(defaults: UserDefaults) {
-            shown = MenuBarValue(rawValue: defaults.string(forKey: PreferenceKey.menuBarValue) ?? "") ?? .fanSpeed
-            style = MenuBarDisplayStyle(rawValue: defaults.string(forKey: PreferenceKey.menuBarStyle) ?? "") ?? .iconValue
-            fanValue = MenuBarFanValue(rawValue: defaults.string(forKey: PreferenceKey.menuBarFanValue) ?? "") ?? .fastest
+            menu = MenuBarPreferences(defaults)
             order = SystemBlockOrder.decode(defaults.string(forKey: PreferenceKey.panelBlockOrder) ?? "")
             visible = Set(order.filter { defaults.object(forKey: $0.visibilityPreference) as? Bool ?? true })
             showsTemperature = defaults.object(forKey: PreferenceKey.showTemperature) as? Bool ?? true
@@ -33,9 +29,12 @@ final class DisplaySettings: SettingsPage {
     private var tiles: [DisplayStyleButton] = []
     private var clock: Timer?
     private var menuSection: FanitoFormSection?
-    private var showPicker: FanitoMenuPicker?
-    private var fanPicker: FanitoMenuPicker?
-    private var fanRow: FanitoSideRow?
+    private let list = MenuMetricList(frame: NSRect(x: 0, y: 0, width: 572, height: 0))
+    private let menuCount = SettingsLabel("", size: 12, color: FanitoSettingsTheme.secondaryText)
+    private let dragHint = SettingsLabel(FanitoLocalization.string("Drag to reorder"), size: 11,
+                                         color: FanitoSettingsTheme.secondaryText)
+    private var expanded = false
+    private var opened: MenuBarValue?
     private var blocks: SettingsGrid?
     private var cells: [BlockCell] = []
     private var sectionCells: (temperature: BlockCell, processes: BlockCell)?
@@ -63,70 +62,42 @@ final class DisplaySettings: SettingsPage {
 
     func refresh(defaults: UserDefaults) {
         let settings = Preferences(defaults: defaults)
-        let language = FanitoLocalization.currentLanguage
-        func item(_ style: MenuBarDisplayStyle) -> MenuBarStrip.Item {
-            MenuBarStrip.Item(settings.shown, style: style, fanValue: settings.fanValue, monitor: monitor, language: language)
-        }
-
-        if let preview, let menu = menuSection, let fanRow, let blocks, let previous = preferences, previous.order == settings.order {
-            preview.update(item: item(settings.style))
-            for tile in tiles { tile.update(item: item(tile.option), selected: tile.option == settings.style) }
-            guard previous != settings else { return }
+        let items = MenuBarStrip.Item.visible(settings.menu, monitor: monitor)
+        if let previous = preferences, previous.order == settings.order, let preview, let blocks {
+            preview.update(items: items)
             preferences = settings
-            showPicker?.updateSelection(MenuBarValue.allCases.firstIndex(of: settings.shown))
-            fanPicker?.updateSelection(MenuBarFanValue.allCases.firstIndex(of: settings.fanValue))
+            if previous.menu != settings.menu {
+                layoutMetrics(settings.menu, defaults: defaults)
+            } else if let opened {
+                for tile in tiles {
+                    tile.update(item: reading(opened, tile.option, settings.menu))
+                }
+            }
+            guard previous != settings else { return }
             blocks.updateCount(settings.count)
             for (id, cell) in zip(settings.order, cells) { cell.update(isOn: settings.visible.contains(id)) }
             sectionCells?.temperature.update(isOn: settings.showsTemperature)
             sectionCells?.processes.update(isOn: settings.showsProcesses)
-            if (previous.shown == .fanSpeed) != (settings.shown == .fanSpeed) {
-                let show = settings.shown == .fanSpeed
-                fanRow.isHidden = false
-                updateLayout(animation: FanitoMotion.disclosure) {
-                    setFanRow(fanRow, in: menu, visible: show)
-                } completion: { [weak self] in
-                    fanRow.isHidden = self?.preferences?.shown != .fanSpeed
-                }
-            }
             return
         }
         preferences = settings
-        let preview = MenuBarPreview(item: item(settings.style))
+        let preview = MenuBarPreview(items: items)
         self.preview = preview
-        let show = FanitoLocalization.string("Show")
-        let picker = FanitoMenuPicker(
-            title: show, selection: settings.shown, options: MenuBarValue.allCases.map { ($0, $0.title(language: language)) }
-        ) { defaults.set($0.rawValue, forKey: PreferenceKey.menuBarValue) }
-        showPicker = picker
-        let fans = FanitoLocalization.string("With several fans")
-        let fanPicker = FanitoMenuPicker(
-            title: fans, selection: settings.fanValue,
-            options: MenuBarFanValue.allCases.map { ($0, $0.title(language: language)) }
-        ) { defaults.set($0.rawValue, forKey: PreferenceKey.menuBarFanValue) }
-        self.fanPicker = fanPicker
-        let fanRow = FanitoSideRow(fans, control: fanPicker)
-        self.fanRow = fanRow
-        let styleTitle = SettingsLabel(FanitoLocalization.string("Display style"))
-        let styles = NSView(frame: NSRect(x: 0, y: 0, width: 572, height: 6 + 68 + 10 + styleTitle.frame.height))
-        styleTitle.setFrameOrigin(NSPoint(x: -styleTitle.alignmentRectInsets.left, y: 84))
-        styles.addSubview(styleTitle)
-        tiles = MenuBarDisplayStyle.allCases.enumerated().map { index, option in
-            let tile = DisplayStyleButton(item: item(option), selected: option == settings.style)
-            tile.setFrameOrigin(NSPoint(x: CGFloat(index) * (tile.frame.width + 8), y: 6))
-            styles.addSubview(tile)
-            return tile
+        preview.onSelect = { [weak self] metric in
+            guard let self, let menu = preferences?.menu, menu.enabled.contains(metric),
+                  expanded || menu.order.first == metric else { return }
+            toggle(metric, defaults: defaults)
         }
-        let menu = FanitoFormSection(
-            title: FanitoLocalization.string("Menu bar"), rows: [preview, FanitoSideRow(show, control: picker), fanRow, styles]
-        )
+        let menu = FanitoFormSection(title: FanitoLocalization.string("Menu bar"), rows: [preview, list])
+        menu.addSubview(menuCount)
+        let title = FanitoLocalization.string("Menu bar") as NSString
+        dragHint.frame.origin = NSPoint(x: 24 + title.size(withAttributes: [.font: NSFont.fanito(ofSize: 12, weight: .semibold)]).width, y: 0)
+        menu.addSubview(dragHint)
         menuSection = menu
-        if settings.shown != .fanSpeed {
-            fanRow.isHidden = true
-            setFanRow(fanRow, in: menu, visible: false)
-        }
+        layoutMetrics(settings.menu, defaults: defaults)
         let temperature = BlockCell(title: FanitoLocalization.string("Temperature"), symbol: "thermometer.medium",
                                     key: PreferenceKey.showTemperature, isOn: settings.showsTemperature)
-        let processes = BlockCell(title: FanitoLocalization.string("Top CPU Apps"), symbol: "list.number",
+        let processes = BlockCell(title: FanitoLocalization.string("Top CPU Apps"), symbol: "chart.bar.yaxis",
                                   key: PreferenceKey.showProcessList, isOn: settings.showsProcesses)
         sectionCells = (temperature, processes)
         cells = settings.order.map { id in
@@ -143,9 +114,225 @@ final class DisplaySettings: SettingsPage {
         setSections([menu, blocks])
     }
 
-    private func setFanRow(_ row: NSView, in section: FanitoFormSection, visible: Bool) {
-        FanitoMotion.applyDisclosure(row, shown: visible)
-        section.layoutRows(hiding: visible ? nil : row)
+
+    private func reading(_ metric: MenuBarValue, _ style: MenuBarDisplayStyle, _ menu: MenuBarPreferences) -> MenuBarStrip.Item {
+        MenuBarStrip.Item(metric, style: style, fanValue: menu.fan, monitor: monitor,
+                          language: FanitoLocalization.currentLanguage, settings: menu, preview: true)
+    }
+
+    private func toggle(_ metric: MenuBarValue, defaults: UserDefaults) {
+        guard let menu = preferences?.menu else { return }
+        opened = opened == metric ? nil : metric
+        layoutMetrics(menu, defaults: defaults, animated: true)
+    }
+
+    private func layoutMetrics(_ menu: MenuBarPreferences, defaults: UserDefaults, animated: Bool = false) {
+        guard let section = menuSection else { return }
+        menuCount.stringValue = FanitoLocalization.format("Showing %d of %d", menu.enabled.count, menu.order.count)
+        menuCount.sizeToFit()
+        menuCount.frame.origin = NSPoint(x: 586 - menuCount.frame.width + menuCount.alignmentRectInsets.right, y: 0)
+        dragHint.isHidden = !expanded
+        list.subviews = []
+        tiles = []
+        var y: CGFloat = 0
+        let language = FanitoLocalization.currentLanguage
+        for metric in menu.order.prefix(expanded ? menu.order.count : 1) {
+            let row = MenuMetricRow(metric, draggable: expanded, enabled: menu.enabled.contains(metric),
+                                    open: opened == metric, defaults: defaults)
+            row.onClick = { [weak self] in self?.toggle(metric, defaults: defaults) }
+            row.onMove = { target in menu.move(metric, to: target, defaults: defaults) }
+            row.frame.origin.y = y
+            list.addSubview(row)
+            y += row.frame.height
+            if opened == metric {
+                let left: CGFloat = expanded ? 50 : 26
+                let width = (572 - left - 16) / 3
+                let extra: CGFloat = metric == .network || metric == .disk ? 18 : 0
+                var x = left
+                for style in metric.styles {
+                    let item = reading(metric, style, menu)
+                    let tile = DisplayStyleButton(item: item, option: style, selected: menu.style(for: metric) == style,
+                                                  width: width + (style == .both ? extra : -extra / 2))
+                    tile.onPress = { defaults.set(style.rawValue, forKey: metric.styleKey) }
+                    tile.frame.origin = NSPoint(x: x, y: y)
+                    list.addSubview(tile)
+                    tiles.append(tile)
+                    x += tile.frame.width + 8
+                }
+                y += 68
+                let title = metric.title(language: language)
+                let picker: FanitoMenuPicker?
+                switch metric {
+                case .fanSpeed:
+                    picker = FanitoMenuPicker(title: FanitoLocalization.string("With several fans"),
+                        selection: menu.fan, options: MenuBarFanValue.allCases.map { ($0, $0.title(language: language)) }
+                    ) { defaults.set($0.rawValue, forKey: PreferenceKey.menuBarFanValue) }
+                case .memory, .storage:
+                    picker = FanitoMenuPicker(title: title, selection: metric == .memory ? menu.memory : menu.storage,
+                        options: MenuBarCapacity.allCases.map { ($0, $0.title(for: metric)) }
+                    ) { defaults.set($0.rawValue, forKey: metric.capacityKey) }
+                default: picker = nil
+                }
+                if let picker {
+                    picker.frame.origin = NSPoint(x: 572 - picker.frame.width, y: y + 8)
+                    list.addSubview(picker)
+                    y += picker.frame.height + 8
+                }
+                y += 14
+            }
+            list.addSubview(divider(at: y))
+        }
+        let more = MenuDisclosureButton(expanded: expanded)
+        more.onPress = { [weak self] in
+            guard let self, let settings = preferences else { return }
+            expanded.toggle()
+            if opened != settings.menu.order.first { opened = nil }
+            layoutMetrics(settings.menu, defaults: defaults, animated: true)
+        }
+        more.frame.origin.y = y + 3
+        list.addSubview(more)
+        list.frame.size.height = more.frame.maxY
+        if section.superview == nil {
+            section.layoutRows()
+        } else {
+            updateLayout(animated: animated, animation: FanitoMotion.disclosure) { section.layoutRows() }
+        }
+    }
+
+    private func divider(at y: CGFloat) -> NSBox {
+        let rule = NSBox(frame: NSRect(x: 0, y: y, width: 572, height: 0.5))
+        rule.boxType = .custom
+        rule.borderWidth = 0
+        rule.fillColor = FanitoSettingsTheme.border
+        return rule
+    }
+}
+
+private final class MenuDisclosureButton: SettingsButton {
+    init(expanded: Bool) {
+        super.init(FanitoLocalization.string(expanded ? "Show less" : "Show more"),
+                   font: .fanito(ofSize: 12, weight: .medium), size: NSSize(width: 572, height: 30))
+        let label = SettingsLabel(title, size: 12, weight: .medium, color: FanitoSettingsTheme.secondaryText)
+        label.frame.origin = NSPoint(x: bounds.midX - (label.frame.width + 16) / 2, y: bounds.midY - label.frame.height / 2)
+        let arrow = NSImageView(frame: NSRect(x: label.frame.maxX + 5, y: bounds.midY - 6, width: 12, height: 12))
+        arrow.image = NSImage(systemSymbolName: expanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
+        arrow.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        arrow.contentTintColor = FanitoSettingsTheme.secondaryText
+        addSubview(label)
+        addSubview(arrow)
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private final class MenuMetricList: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class MenuMetricRow: NSView {
+    let metric: MenuBarValue
+    var onClick: (() -> Void)?
+    var onMove: ((MenuBarValue) -> Void)?
+    private let toggle: FanitoSwitch
+    private let draggable: Bool
+    private var start: NSPoint?
+    private var hovered = false
+    private var dragging = false
+    private var insertion: CGFloat? { didSet { needsDisplay = true } }
+    private weak var destination: MenuMetricRow?
+    override var isFlipped: Bool { true }
+
+    init(_ metric: MenuBarValue, draggable: Bool, enabled: Bool, open: Bool, defaults: UserDefaults) {
+        self.metric = metric
+        self.draggable = draggable
+        toggle = FanitoSwitch(isOn: enabled) { defaults.set($0, forKey: metric.visibilityKey) }
+        super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 38))
+        let title = metric.title(language: FanitoLocalization.currentLanguage)
+        let tint = FanitoSettingsTheme.primaryText.opacity(enabled || open ? 1 : 0.45)
+        let x: CGFloat = draggable ? 24 : 0
+        let icon = NSImageView(frame: NSRect(x: x, y: 11, width: 16, height: 16))
+        icon.image = metric == .fanSpeed ? MenuBarIcon.fanImage(side: 16)
+            : NSImage(systemSymbolName: metric.symbol, accessibilityDescription: nil)
+        if metric == .fanSpeed { icon.image?.isTemplate = true }
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+        icon.contentTintColor = enabled || open ? FanitoSettingsTheme.secondaryText : tint
+        addSubview(icon)
+        let label = SettingsLabel(title, weight: open ? .semibold : .regular, color: tint)
+        label.frame.origin = NSPoint(x: x + 26 - label.alignmentRectInsets.left, y: 19 - label.frame.height / 2)
+        addSubview(label)
+        let arrow = NSImageView(frame: NSRect(x: 554, y: 10, width: 18, height: 18))
+        arrow.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+        arrow.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        arrow.contentTintColor = FanitoSettingsTheme.secondaryText
+        addSubview(arrow)
+        toggle.setAccessibilityLabel(title)
+        toggle.frame.origin = NSPoint(x: 541 - toggle.frame.width, y: 19 - toggle.frame.height / 2)
+        addSubview(toggle)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func resetCursorRects() {
+        addCursorRect(visibleRect, cursor: .pointingHand)
+        if draggable { addCursorRect(NSRect(x: 0, y: 0, width: 20, height: 38), cursor: .openHand) }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return hit.isDescendant(of: toggle) ? hit : self
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard draggable, let start, let list = superview, dragging || abs(event.locationInWindow.y - start.y) > 3 else { return }
+        dragging = true
+        list.autoscroll(with: event)
+        let point = list.convert(event.locationInWindow, from: nil)
+        let rows = list.subviews.compactMap { $0 as? MenuMetricRow }
+        destination?.insertion = nil
+        destination = rows.last { $0.frame.minY <= point.y } ?? rows.first
+        if let destination, destination !== self {
+            destination.insertion = destination.frame.minY < frame.minY ? 0 : bounds.height - 2
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let target = destination
+        destination?.insertion = nil
+        destination = nil
+        start = nil
+        if dragging {
+            dragging = false
+            if let target, let list = superview, list.bounds.contains(list.convert(event.locationInWindow, from: nil)) {
+                onMove?(target.metric)
+            }
+        } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onClick?()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered {
+            FanitoSettingsTheme.primaryText.opacity(0.04).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        if draggable {
+            FanitoSettingsTheme.secondaryText.opacity(hovered ? 0.95 : 0.48).setFill()
+            for x in [4, 10] {
+                for y in [13, 19, 25] {
+                    NSBezierPath(ovalIn: NSRect(x: x - 1, y: y - 1, width: 2, height: 2)).fill()
+                }
+            }
+        }
+        if let insertion {
+            NSColor.controlAccentColor.setFill()
+            NSRect(x: 0, y: insertion, width: bounds.width, height: 2).fill()
+        }
     }
 }
 
@@ -184,11 +371,18 @@ private final class MenuBarPreview: NSView {
     private let time = SettingsLabel("", weight: .medium)
     private var icons: [NSImageView] = []
 
-    init(item: MenuBarStrip.Item) {
-        strip = MenuBarStrip(item: item)
+    private let scroller = NSScrollView()
+    var onSelect: ((MenuBarValue) -> Void)? {
+        didSet { strip.onSelect = onSelect }
+    }
+
+    init(items: [MenuBarStrip.Item]) {
+        strip = MenuBarStrip(items: items)
         super.init(frame: NSRect(x: 0, y: 0, width: 572, height: 42))
         strip.contentTintColor = FanitoSettingsTheme.primaryText
-        addSubview(strip)
+        scroller.drawsBackground = false
+        scroller.documentView = strip
+        addSubview(scroller)
         for symbol in ["magnifyingglass", "battery.100", "wifi"] {
             let icon = NSImageView()
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
@@ -206,26 +400,34 @@ private final class MenuBarPreview: NSView {
     required init?(coder: NSCoder) { nil }
 
     func updateClock() {
-        time.stringValue = Date.now.formatted(
-            .dateTime.month().day().weekday(.abbreviated).hour().minute().locale(FanitoLocalization.currentLanguage.locale)
-        )
-        time.sizeToFit()
-        var x = bounds.width - 12
-        for view in [time as NSView] + icons {
-            view.setFrameOrigin(NSPoint(x: x - view.frame.width, y: bounds.midY - view.frame.height / 2))
-            x = view.frame.minX - 14
-        }
         placeStrip()
     }
 
-    func update(item: MenuBarStrip.Item) {
+    func update(items: [MenuBarStrip.Item]) {
         let width = strip.frame.width
-        strip.update(item: item)
+        strip.update(items: items)
         if width != strip.frame.width { placeStrip() }
     }
 
     private func placeStrip() {
-        strip.setFrameOrigin(NSPoint(x: (icons.last?.frame.minX ?? 0) - 21 - strip.frame.width, y: 13))
+        let locale = FanitoLocalization.currentLanguage.locale
+        let now = Date.now
+        time.stringValue = now.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute().locale(locale))
+        time.sizeToFit()
+        let room = bounds.width - strip.frame.width - 43
+        if time.frame.width + icons.reduce(0, { $0 + $1.frame.width + 10 }) > room {
+            time.stringValue = now.formatted(.dateTime.hour().minute().locale(locale))
+            time.sizeToFit()
+        }
+        var x = bounds.width - 12
+        for view in [time as NSView] + icons {
+            view.isHidden = x - view.frame.width < strip.frame.width + 31
+            if view.isHidden { continue }
+            view.frame.origin = NSPoint(x: x - view.frame.width, y: bounds.midY - view.frame.height / 2)
+            x = view.frame.minX - 10
+        }
+        let width = min(strip.frame.width, bounds.width - 26)
+        scroller.frame = NSRect(x: max(13, x - 7 - width), y: 13, width: width, height: 16)
         needsDisplay = true
     }
 
@@ -233,7 +435,7 @@ private final class MenuBarPreview: NSView {
         FanitoSettingsTheme.primaryText.opacity(0.05).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 6), xRadius: 8, yRadius: 8).fill()
         FanitoSettingsTheme.primaryText.opacity(0.2).setStroke()
-        NSBezierPath(roundedRect: strip.frame.insetBy(dx: -6.5, dy: -2.5), xRadius: 5, yRadius: 5).stroke()
+        NSBezierPath(roundedRect: scroller.frame.insetBy(dx: -6.5, dy: -2.5), xRadius: 5, yRadius: 5).stroke()
     }
 }
 
@@ -241,33 +443,27 @@ private final class DisplayStyleButton: SettingsButton {
     override var isFlipped: Bool { true }
     let option: MenuBarDisplayStyle
     private let strip: MenuBarStrip
-    private var selected: Bool
+    private let selected: Bool
 
-    init(item: MenuBarStrip.Item, selected: Bool) {
-        option = item.style
-        strip = MenuBarStrip(item: item, playsFan: false)
+    init(item: MenuBarStrip.Item, option: MenuBarDisplayStyle, selected: Bool, width: CGFloat) {
+        self.option = option
+        strip = MenuBarStrip(items: [item], playsFan: false)
         self.selected = selected
-        super.init(option.title(language: FanitoLocalization.currentLanguage),
+        super.init(option.title(for: item.metric),
                    font: .fanito(ofSize: 12, weight: selected ? .medium : .regular),
-                   size: NSSize(width: (572 - 16) / 3, height: 68), cornerRadius: 10)
+                   size: NSSize(width: width, height: 68), cornerRadius: 10)
         setAccessibilityLabel(title)
         setAccessibilitySelected(selected)
-        onPress = { [option] in UserDefaults.standard.set(option.rawValue, forKey: PreferenceKey.menuBarStyle) }
         strip.contentTintColor = FanitoSettingsTheme.primaryText
         addSubview(strip)
-        update(item: item, selected: selected)
+        update(item: item)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func update(item: MenuBarStrip.Item, selected: Bool) {
-        if selected != self.selected {
-            self.selected = selected
-            font = .fanito(ofSize: 12, weight: selected ? .medium : .regular)
-            setAccessibilitySelected(selected)
-            needsDisplay = true
-        }
-        strip.update(item: item)
+    func update(item: MenuBarStrip.Item) {
+        strip.update(items: [item])
+        strip.frame.size.width = min(bounds.width - 20, strip.image?.size.width ?? 0)
         strip.setFrameOrigin(NSPoint(x: (bounds.midX - strip.frame.width / 2).rounded(), y: 15))
     }
 

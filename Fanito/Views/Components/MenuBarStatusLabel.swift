@@ -6,12 +6,11 @@ final class MenuBarStatusLabel {
     private let button: NSStatusBarButton
     private let overlays = MenuBarStatusOverlays()
     private var subscriptions: Set<AnyCancellable> = []
-    private var item: MenuBarStrip.Item?
+    private var items: [MenuBarStrip.Item] = []
+    private var layoutInfo = MenuBarLayout()
 
     private struct Preferences: Equatable {
-        let value = UserDefaults.standard.string(forKey: PreferenceKey.menuBarValue).flatMap(MenuBarValue.init) ?? .fanSpeed
-        let style = UserDefaults.standard.string(forKey: PreferenceKey.menuBarStyle).flatMap(MenuBarDisplayStyle.init) ?? .iconValue
-        let fan = UserDefaults.standard.string(forKey: PreferenceKey.menuBarFanValue).flatMap(MenuBarFanValue.init) ?? .fastest
+        let menu = MenuBarPreferences()
         let language = FanitoLocalization.currentLanguage
         let temperatureUnit = TemperatureUnit.current
         let fontFamily = FanitoFont.family
@@ -49,21 +48,19 @@ final class MenuBarStatusLabel {
     }
 
     private func refresh() {
-        let next = MenuBarStrip.Item(
-            preferences.value, style: preferences.style, fanValue: preferences.fan,
-            monitor: monitor, language: preferences.language, temperatureUnit: preferences.temperatureUnit
-        )
-        let previous = item
-        item = next
-        // 改按钮图片会重画所有屏幕的菜单栏副本。单独变转速时只调图层时间。
-        let redraw = !next.hasSameImage(as: previous)
+        let next = MenuBarStrip.Item.visible(preferences.menu, monitor: monitor)
+        let previous = items
+        items = next
+        // 改按钮图片会重画所有屏幕的菜单栏副本。仅转速改变时只调动画图层。
+        let redraw = !items.elementsEqual(previous, by: { $0.hasSameImage(as: $1) })
         if redraw {
-            button.image = MenuBarGraphRenderer(item: next).image(includesFanIcon: false)
+            layoutInfo = MenuBarLayout(next)
+            button.image = layoutInfo.image(includesFanIcon: false)
         }
-        if redraw || previous?.name != next.name {
-            button.setAccessibilityLabel(next.accessibilityLabel)
+        if redraw || next.map(\.name) != previous.map(\.name) {
+            button.setAccessibilityLabel(next.map(\.accessibilityLabel).joined(separator: ", "))
         }
-        if redraw || previous?.fanTurnsPerSecond != next.fanTurnsPerSecond || (next.style.showsIcon && overlays.needsAttachment) {
+        if redraw || next != previous || (preferences.menu.showsFan && overlays.needsAttachment) {
             updateOverlays(isPaused: MenuBarMotionPlayback.shared.isPaused)
         }
     }
@@ -76,7 +73,7 @@ final class MenuBarStatusLabel {
     }
 
     private func updateOverlays(isPaused: Bool) {
-        guard let placement = item?.fanPlacement else {
+        guard let placement = layoutInfo.placement(in: items) else {
             overlays.removeAll()
             return
         }
@@ -84,58 +81,137 @@ final class MenuBarStatusLabel {
     }
 }
 
-/// 菜单栏里的一项：风扇图标（或小图表）加一个数值；设置页的预览也用它
+/// 菜单栏与设置里的两种预览共用同一份读数和排版。
 final class MenuBarStrip: NSImageView {
+    enum Graphic: Equatable {
+        case fan, symbol(String), graph([Double]), bars([Double]), ring(Double), memory(Double)
+    }
+
+    struct Part: Equatable {
+        let graphic: Graphic?
+        let text: String
+    }
+
     struct Item: Equatable {
+        let metric: MenuBarValue
         let name: String
-        let value: String
-        let style: MenuBarDisplayStyle
-        let graph: [Double]
+        let parts: [Part]
         let fontFamily = FanitoFont.family
-        /// 显示图标时风扇按实际转速转；其余样式为 nil
         let fanTurnsPerSecond: Double?
+
+        static func visible(_ settings: MenuBarPreferences, monitor: SystemMonitor) -> [Item] {
+            let visible = settings.visible
+            return (visible.isEmpty ? [.fanSpeed] : visible).map { metric in
+                Item(metric, style: settings.style(for: metric), fanValue: settings.fan,
+                     monitor: monitor, language: FanitoLocalization.currentLanguage, settings: settings)
+            }
+        }
 
         init(
             _ shown: MenuBarValue, style: MenuBarDisplayStyle, fanValue: MenuBarFanValue,
-            monitor: SystemMonitor, language: AppLanguage, temperatureUnit: TemperatureUnit = .current
+            monitor: SystemMonitor, language: AppLanguage, temperatureUnit: TemperatureUnit = .current,
+            settings: MenuBarPreferences? = nil, preview: Bool = false
         ) {
-            let snapshot = monitor.snapshot
-            let fanRPM = fanValue.rpm(of: snapshot.power.fans)
+            metric = shown
             name = shown.title(language: language)
-            value = Self.text(shown, snapshot: snapshot, fanRPM: fanRPM, showsUnit: style == .value,
-                              temperatureUnit: temperatureUnit)
-            self.style = style
-            graph = style.showsGraph ? Self.history(shown, fanValue: fanValue, monitor: monitor) : []
-            fanTurnsPerSecond = style.showsIcon ? MenuBarFanSpeed.turnsPerSecond(rpm: fanRPM ?? 0) : nil
+            let snapshot = monitor.snapshot
+            let rpm = fanValue.rpm(of: snapshot.power.fans)
+            let fanOnly = !preview && settings?.enabled.isEmpty == true
+            if fanOnly {
+                parts = [Part(graphic: .fan, text: "")]
+            } else {
+                parts = Self.readings(shown, style: style, snapshot: snapshot, rpm: rpm,
+                                      settings: settings, temperatureUnit: temperatureUnit,
+                                      history: { Self.history(shown, fanValue: fanValue, monitor: monitor) })
+            }
+            fanTurnsPerSecond = parts.first?.graphic == .fan ? MenuBarFanSpeed.turnsPerSecond(rpm: rpm ?? 0) : nil
+        }
+
+        var value: String {
+            parts.map { part in
+                switch part.graphic {
+                case .symbol("arrow.down"): "↓ " + part.text
+                case .symbol("arrow.up"): "↑ " + part.text
+                default: part.text
+                }
+            }.joined(separator: "  ")
         }
 
         var accessibilityLabel: String { "\(name) \(value)" }
-        var fanPlacement: MenuBarFanPlacement? {
-            fanTurnsPerSecond.map { MenuBarFanPlacement(origin: 0, turnsPerSecond: $0) }
-        }
 
         func hasSameImage(as other: Item?) -> Bool {
-            style == other?.style && value == other?.value && fontFamily == other?.fontFamily && graph == other?.graph
+            parts == other?.parts && fontFamily == other?.fontFamily && metric == other?.metric
         }
 
-        /// 转速只在「只显示数值」时带上 rpm，其余有图标或图表说明是什么
-        static func text(_ shown: MenuBarValue, snapshot: SystemSnapshot, fanRPM: Double?,
-                         showsUnit: Bool, temperatureUnit: TemperatureUnit) -> String {
-            switch shown {
-            case .fanSpeed: fanRPM.map { "\(Int($0.rounded()))" + (showsUnit ? " rpm" : "") } ?? "—"
-            case .power: snapshot.power.systemLoadWatts.map { "\(Int($0.rounded())) W" } ?? "—"
-            case .temperature: hotterChip(snapshot.power.cpuTemperatureCelsius, snapshot.power.gpuTemperatureCelsius)
-                .map { PanelFormat.degrees($0, unit: temperatureUnit, showUnit: true) } ?? "—"
+        private static func readings(
+            _ metric: MenuBarValue, style: MenuBarDisplayStyle, snapshot: SystemSnapshot, rpm: Double?,
+            settings: MenuBarPreferences?, temperatureUnit: TemperatureUnit, history: () -> [Double]
+        ) -> [Part] {
+            let useFan = metric == .fanSpeed || (metric == .temperature && settings?.enabled.contains(.fanSpeed) != true)
+            var graphic: Graphic? = style == .iconValue ? (useFan ? .fan : .symbol(metric.symbol)) : nil
+            var text = "—"
+            switch metric {
+            case .fanSpeed, .power, .temperature:
+                if style == .graphValue { graphic = .graph(history()) }
+                if metric == .fanSpeed, let rpm {
+                    text = PanelFormat.rpm(rpm) + (style == .value ? " rpm" : "")
+                } else if metric == .power, let watts = snapshot.power.systemLoadWatts {
+                    text = "\(Int(watts.rounded())) W"
+                } else if metric == .temperature,
+                          let degrees = hotterChip(snapshot.power.cpuTemperatureCelsius, snapshot.power.gpuTemperatureCelsius) {
+                    text = PanelFormat.degrees(degrees, unit: temperatureUnit, showUnit: true)
+                }
+            case .cpu, .gpu:
+                let cpu = snapshot.cpu
+                let cpuPercent = snapshot.didSampleCPU && cpu.isAvailable ? cpu.total : nil
+                let percent = metric == .cpu ? cpuPercent : snapshot.gpu.utilizationPercent
+                if let percent {
+                    text = PanelFormat.percent(percent)
+                    if style == .graphValue {
+                        graphic = .bars(metric == .cpu ? cpu.perCore : history())
+                    }
+                }
+            case .memory, .storage:
+                let memory = snapshot.memory
+                let volume = snapshot.volumes.first { $0.mountPath == "/" }
+                let ram = metric == .memory
+                let total = ram ? Int64(clamping: memory.totalBytes) : volume?.totalBytes ?? 0
+                guard total > 0 else { break }
+                let used = ram ? Int64(clamping: memory.usedBytes) : volume?.usedBytes ?? 0
+                let fraction = Double(used) / Double(total)
+                let mode = ram ? settings?.memory ?? .used : settings?.storage ?? .available
+                text = mode == .percent ? PanelFormat.percent(fraction * 100)
+                    : PanelFormat.capacity(mode == .available ? total - used : used, style: ram ? .memory : .file)
+                if style == .graphValue { graphic = ram ? .memory(fraction) : .ring(fraction) }
+            case .network, .disk:
+                let net = snapshot.network
+                let disk = snapshot.diskActivity
+                var rates: [Part] = []
+                func rate(_ value: Double, _ valid: Bool) -> String { valid ? PanelFormat.rate(value) : "—" }
+                if style != .outgoing {
+                    rates.append(metric == .network
+                        ? Part(graphic: .symbol("arrow.down"), text: rate(net.downloadBytesPerSecond, net.isAvailable))
+                        : Part(graphic: nil, text: "R " + rate(disk.readBytesPerSecond, disk.hasReadRate)))
+                }
+                if style != .incoming {
+                    rates.append(metric == .network
+                        ? Part(graphic: .symbol("arrow.up"), text: rate(net.uploadBytesPerSecond, net.isAvailable))
+                        : Part(graphic: nil, text: "W " + rate(disk.writeBytesPerSecond, disk.hasWriteRate)))
+                }
+                return rates
             }
+            return [Part(graphic: graphic, text: text)]
         }
 
         private static let graphPointCount = 18
 
-        private static func history(_ shown: MenuBarValue, fanValue: MenuBarFanValue, monitor: SystemMonitor) -> [Double] {
-            switch shown {
+        private static func history(_ metric: MenuBarValue, fanValue: MenuBarFanValue, monitor: SystemMonitor) -> [Double] {
+            switch metric {
             case .fanSpeed: recentValues(monitor.thermalHistory) { fanValue.rpm($0.fanRPM) }
             case .power: Array(monitor.powerHistory.suffix(graphPointCount))
             case .temperature: recentValues(monitor.thermalHistory) { hotterChip($0.cpu, $0.gpu) }
+            case .gpu: Array(monitor.gpuHistory.suffix(8))
+            default: []
             }
         }
 
@@ -162,87 +238,158 @@ final class MenuBarStrip: NSImageView {
 
     private let overlay: MenuBarFanOverlayView?
     private var playback: AnyCancellable?
-    private var currentItem: Item?
+    private var items: [Item] = []
+    private var layoutInfo = MenuBarLayout()
+    var onSelect: ((MenuBarValue) -> Void)?
 
-    init(item: Item, playsFan: Bool = true) {
+    init(items: [Item], playsFan: Bool = true) {
         overlay = playsFan ? MenuBarFanOverlayView() : nil
         super.init(frame: .zero)
-        imageScaling = .scaleNone
+        imageScaling = .scaleProportionallyDown
         contentTintColor = .labelColor
         if let overlay {
             addSubview(overlay)
             playback = MenuBarMotionPlayback.shared.$isPaused.dropFirst().sink { [weak self] paused in
                 guard let self else { return }
-                self.overlay?.update(currentItem?.fanPlacement, isPaused: paused)
+                self.overlay?.update(layoutInfo.placement(in: self.items), isPaused: paused)
             }
         }
-        update(item: item)
+        update(items: items)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard onSelect != nil, super.hitTest(point) != nil else { return nil }
+        return self
+    }
 
-    func update(item: Item) {
-        guard currentItem != item else { return }
-        if !item.hasSameImage(as: currentItem) {
-            let renderer = MenuBarGraphRenderer(item: item)
-            image = renderer.image(includesFanIcon: overlay == nil)
-            setFrameSize(renderer.size)
+    override func resetCursorRects() {
+        if onSelect != nil { addCursorRect(visibleRect, cursor: .pointingHand) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let x = convert(event.locationInWindow, from: nil).x
+        if let index = layoutInfo.ranges.firstIndex(where: { $0.contains(x) }) {
+            onSelect?(items[index].metric)
+        }
+    }
+
+    func update(items: [Item]) {
+        guard self.items != items else { return }
+        if !items.elementsEqual(self.items, by: { $0.hasSameImage(as: $1) }) {
+            layoutInfo = MenuBarLayout(items)
+            image = layoutInfo.image(includesFanIcon: overlay == nil)
+            setFrameSize(layoutInfo.size)
             overlay?.frame = bounds
         }
-        currentItem = item
-        setAccessibilityLabel(item.accessibilityLabel)
-        overlay?.update(item.fanPlacement, isPaused: MenuBarMotionPlayback.shared.isPaused)
+        self.items = items
+        setAccessibilityLabel(items.map(\.accessibilityLabel).joined(separator: ", "))
+        overlay?.update(layoutInfo.placement(in: items), isPaused: MenuBarMotionPlayback.shared.isPaused)
     }
 }
 
-private struct MenuBarGraphRenderer {
-    private static let graphSize = NSSize(width: 22, height: 12)
-    private static let graphTextSpacing: CGFloat = 4
-    // NSImage 会延迟绘制，按测量时的同一份字体属性画，避免切换字体后旧图被截断。
-    private let valueAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.fanitoDigits(ofSize: 12, weight: .semibold),
-        .foregroundColor: NSColor.black,
-    ]
+private struct MenuBarLayout {
+    typealias Graphic = MenuBarStrip.Graphic
+    private struct Run {
+        let graphic: Graphic?
+        let rect: NSRect
+        let string: NSAttributedString
+        let origin: NSPoint
+    }
+    private var runs: [Run] = []
+    private(set) var ranges: [Range<CGFloat>] = []
+    private(set) var size = NSSize(width: 0, height: 16)
+    private var fanIndex: Int?
 
-    let size: NSSize
-    private let graph: [Double]?
-    private let showsIcon: Bool
-    private let graphicWidth: CGFloat
-    private let text: String
-    private let textSize: NSSize
-
-    init(item: MenuBarStrip.Item) {
-        graph = item.style.showsGraph ? item.graph : nil
-        showsIcon = item.style.showsIcon
-        graphicWidth = showsIcon ? MenuBarIcon.size.width : graph == nil ? 0 : Self.graphSize.width
-        text = item.value
-        textSize = (text as NSString).size(withAttributes: valueAttributes)
-        let width = graphicWidth + (graphicWidth > 0 ? Self.graphTextSpacing : 0) + textSize.width
-        size = NSSize(width: max(1, ceil(width)), height: 16)
+    init(_ items: [MenuBarStrip.Item] = []) {
+        let font = NSFont.fanitoDigits(ofSize: 12, weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        let unitFont = NSFont.fanitoDigits(ofSize: 11, weight: .medium)
+        for (index, item) in items.enumerated() {
+            if index > 0 { size.width += 14 }
+            let start = size.width
+            for (i, part) in item.parts.enumerated() {
+                if i > 0 { size.width += 7 }
+                let width: CGFloat
+                switch part.graphic {
+                case .fan: width = 16; fanIndex = index
+                case .graph, .bars, .memory: width = 22
+                case .symbol where item.metric == .network: width = 12
+                case .symbol, .ring: width = 16
+                case nil: width = 0
+                }
+                let rect = NSRect(x: size.width, y: 0, width: width, height: 16)
+                size.width += width
+                let string = NSMutableAttributedString(string: part.text, attributes: attributes)
+                if let separator = part.text.lastIndex(of: " ") {
+                    string.addAttribute(.font, value: unitFont, range: NSRange(separator..., in: part.text))
+                }
+                let measured = string.size()
+                if width > 0 && string.length > 0 { size.width += 4 }
+                let origin = NSPoint(x: size.width, y: floor((16 - measured.height) / 2))
+                // 为速率留出常见位数，KB/s 与 MB/s 切换时不挤动相邻图标。
+                let minimum: CGFloat = item.metric == .network ? 58 : item.metric == .disk ? 71 : 0
+                size.width += max(ceil(measured.width), minimum)
+                runs.append(Run(graphic: part.graphic, rect: rect, string: string, origin: origin))
+            }
+            ranges.append(start..<size.width)
+        }
     }
 
-    /// `includesFanIcon` 为 false 时风扇图标留空，由动画图层在原位置绘制
+    func placement(in items: [MenuBarStrip.Item]) -> MenuBarFanPlacement? {
+        guard let fanIndex, let speed = items[fanIndex].fanTurnsPerSecond else { return nil }
+        return MenuBarFanPlacement(origin: ranges[fanIndex].lowerBound, turnsPerSecond: speed)
+    }
+
     func image(includesFanIcon: Bool) -> NSImage {
-        let image = NSImage(size: size, flipped: false) { [self] bounds in
-            if let graph {
-                Self.drawGraph(graph, in: NSRect(
-                    x: 0, y: bounds.midY - Self.graphSize.height / 2,
-                    width: Self.graphSize.width, height: Self.graphSize.height
-                ))
-            } else if showsIcon, includesFanIcon {
-                let icon = MenuBarIcon.fanImage(side: MenuBarIcon.size.width)
-                icon.draw(in: NSRect(x: 0, y: bounds.midY - icon.size.height / 2,
-                                     width: icon.size.width, height: icon.size.height))
+        let image = NSImage(size: size, flipped: false) { [runs] _ in
+            for run in runs {
+                let rect = run.rect
+                switch run.graphic {
+                case .fan:
+                    if includesFanIcon { MenuBarIcon.fanImage(side: rect.width).draw(in: rect) }
+                case let .symbol(symbol):
+                    let config = NSImage.SymbolConfiguration(pointSize: rect.width == 12 ? 10 : 12,
+                                                             weight: rect.width == 12 ? .bold : .medium)
+                    if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                        .withSymbolConfiguration(config) {
+                        let scale = min(rect.width / icon.size.width, rect.height / icon.size.height, 1)
+                        let w = icon.size.width * scale, h = icon.size.height * scale
+                        icon.draw(in: NSRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+                    }
+                case let .graph(points): Self.drawGraph(points, in: rect.insetBy(dx: 0, dy: 2))
+                case let .ring(used):
+                    let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 2, dy: 2))
+                    circle.lineWidth = 2.5
+                    NSColor.black.withAlphaComponent(0.22).setStroke()
+                    circle.stroke()
+                    let arc = NSBezierPath()
+                    arc.appendArc(withCenter: NSPoint(x: rect.midX, y: rect.midY), radius: 6,
+                                  startAngle: 90, endAngle: 90 - 360 * used, clockwise: true)
+                    arc.lineWidth = 2.5
+                    NSColor.black.setStroke()
+                    arc.stroke()
+                case let .memory(used):
+                    let track = rect.insetBy(dx: 0, dy: 4)
+                    NSColor.black.withAlphaComponent(0.22).setFill()
+                    NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3).fill()
+                    NSColor.black.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: track.width * used,
+                                                     height: track.height), xRadius: 3, yRadius: 3).fill()
+                case let .bars(points):
+                    let step = rect.width / CGFloat(max(1, points.count))
+                    NSColor.black.setFill()
+                    for (i, point) in points.enumerated() {
+                        let bar = NSRect(x: rect.minX + CGFloat(i) * step, y: 2, width: step * 0.75,
+                                         height: max(1, point * 0.12))
+                        NSBezierPath(roundedRect: bar, xRadius: 0.6, yRadius: 0.6).fill()
+                    }
+                case nil: break
+                }
+                run.string.draw(at: run.origin)
             }
-            let textX = graphicWidth > 0 ? graphicWidth + Self.graphTextSpacing : 0
-            let textY = bounds.midY - textSize.height / 2
-            (text as NSString).draw(
-                at: NSPoint(x: textX, y: showsIcon ? textY : floor(textY)),
-                withAttributes: valueAttributes
-            )
             return true
         }
         image.isTemplate = true

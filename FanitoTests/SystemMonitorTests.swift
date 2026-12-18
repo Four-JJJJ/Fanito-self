@@ -287,6 +287,72 @@ final class SystemMonitorTests: XCTestCase {
         try await waitUntil(timeout: 1.5) { await sampler.requests.count >= 4 }
     }
 
+    func testMenuBarPreservesLegacySelectionAndIndependentStylesAfterReordering() {
+        defaults.set("temperature", forKey: PreferenceKey.menuBarValue)
+        defaults.set("graphValue", forKey: PreferenceKey.menuBarStyle)
+        defaults.set("average", forKey: PreferenceKey.menuBarFanValue)
+        let original = MenuBarPreferences(defaults)
+        XCTAssertEqual(original.visible, [.temperature])
+        XCTAssertEqual(original.style(for: .temperature), .graphValue)
+        XCTAssertEqual(original.fan, .average)
+
+        defaults.set(true, forKey: MenuBarValue.network.visibilityKey)
+        defaults.set("outgoing", forKey: MenuBarValue.network.styleKey)
+        original.move(.network, to: .temperature, defaults: defaults)
+        let reordered = MenuBarPreferences(defaults)
+        XCTAssertEqual(reordered.visible, [.network, .temperature])
+        defaults.set(false, forKey: MenuBarValue.network.visibilityKey)
+        defaults.set(false, forKey: MenuBarValue.temperature.visibilityKey)
+        let empty = MenuBarPreferences(defaults)
+        XCTAssertTrue(empty.visible.isEmpty)
+        XCTAssertTrue(empty.showsFan)
+        defaults.set(true, forKey: MenuBarValue.temperature.visibilityKey)
+        defaults.set(true, forKey: MenuBarValue.network.visibilityKey)
+        XCTAssertEqual(MenuBarPreferences(defaults), reordered)
+        XCTAssertEqual(reordered.style(for: .network), .outgoing)
+        XCTAssertEqual(reordered.style(for: .temperature), .graphValue)
+    }
+
+    func testMenuReadingsSurviveHiddenPanelBlocksAndMissingSamples() async throws {
+        for key in [PreferenceKey.showTemperature, PreferenceKey.showCPU, PreferenceKey.showGPU,
+                    PreferenceKey.showMemory, PreferenceKey.showStorage] {
+            defaults.set(false, forKey: key)
+        }
+        for metric in MenuBarValue.allCases { defaults.set(true, forKey: metric.visibilityKey) }
+        defaults.set("outgoing", forKey: MenuBarValue.network.styleKey)
+        defaults.set("percent", forKey: MenuBarValue.memory.capacityKey)
+        var first = sample(0)
+        first.cpu.total = 25
+        first.gpu.utilizationPercent = 37
+        first.memory = MemoryUsage(totalBytes: 400, usedBytes: 100)
+        first.volumes = [VolumeUsage(mountPath: "/", format: nil, totalBytes: 1_000_000_000_000,
+                                     availableBytes: 256_000_000_000)]
+        first.network = NetworkUsage(downloadBytesPerSecond: 12_300_000, uploadBytesPerSecond: 856_000, isAvailable: true)
+        var missing = sample(1)
+        missing.didSampleCPU = false
+        start(ScriptedSampler([first, missing]))
+        try await waitUntil { self.monitor.snapshot.date == first.date }
+        let demand = monitor.samplingDemand
+        XCTAssertTrue(demand.cpu && demand.gpu && demand.memory && demand.volume && demand.power && demand.chip)
+        func reading(_ metric: MenuBarValue) -> MenuBarStrip.Item? {
+            MenuBarStrip.Item.visible(MenuBarPreferences(defaults), monitor: monitor).first { $0.metric == metric }
+        }
+        XCTAssertEqual(reading(.cpu)?.value, "25%")
+        XCTAssertEqual(reading(.gpu)?.value, "37%")
+        XCTAssertEqual(reading(.memory)?.value, "25%")
+        XCTAssertEqual(reading(.storage)?.value, PanelFormat.capacity(256_000_000_000))
+        XCTAssertEqual(reading(.network)?.value, "↑ " + PanelFormat.rate(856_000))
+        XCTAssertNil(reading(.temperature)?.fanTurnsPerSecond)
+        XCTAssertNotNil(reading(.fanSpeed)?.fanTurnsPerSecond)
+        monitor.refresh()
+        try await waitUntil { self.monitor.snapshot.date == missing.date }
+        XCTAssertEqual(reading(.network)?.value, "↑ —")
+        XCTAssertEqual(reading(.storage)?.value, "—")
+        XCTAssertEqual(reading(.memory)?.value, "—")
+        XCTAssertEqual(reading(.cpu)?.value, "—")
+        XCTAssertEqual(reading(.disk)?.value, "R —  W —")
+    }
+
     func testDemandCombinesVisibleBlocksAlertsMenuAndControl() async throws {
         defaults.set(false, forKey: PreferenceKey.showTemperature)
         defaults.set(false, forKey: PreferenceKey.showGPU)

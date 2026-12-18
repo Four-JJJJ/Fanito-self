@@ -54,6 +54,39 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertFalse(monitor.isPanelVisible)
     }
 
+    func testCollapsingMenuSettingsKeepsEnabledReadingsAndStyle() throws {
+        defaults.set("temperature", forKey: PreferenceKey.menuBarValue)
+        defaults.set("outgoing", forKey: MenuBarValue.network.styleKey)
+        let page = DisplaySettings(monitor: monitor, fanController: controller,
+                                   updates: UpdateController(bundle: Bundle(for: Self.self)))
+        page.refresh(defaults: defaults)
+        let menu = try XCTUnwrap(page.subviews.first as? FanitoFormSection)
+        func children(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(children) }
+        func disclose(_ key: String) throws {
+            let button = try XCTUnwrap(children(menu).compactMap { $0 as? NSButton }
+                .first { $0.title == FanitoLocalization.string(key) })
+            button.performClick(nil)
+        }
+        func networkSwitch() -> FanitoSwitch? {
+            children(menu).compactMap { $0 as? FanitoSwitch }.first {
+                $0.accessibilityLabel() == MenuBarValue.network.title(language: FanitoLocalization.currentLanguage)
+            }
+        }
+        XCTAssertNil(networkSwitch())
+        try disclose("Show more")
+        let toggle = try XCTUnwrap(networkSwitch())
+        toggle.state = .on
+        XCTAssertTrue(toggle.sendAction(try XCTUnwrap(toggle.action), to: toggle.target))
+        page.refresh(defaults: defaults)
+        try disclose("Show less")
+        XCTAssertNil(networkSwitch())
+        let saved = MenuBarPreferences(defaults)
+        XCTAssertEqual(saved.visible, [.temperature, .network])
+        XCTAssertEqual(saved.style(for: .network), .outgoing)
+        try disclose("Show more")
+        XCTAssertEqual(networkSwitch()?.state, .on)
+    }
+
     func testGeneralRefreshPreservesFontPicker() throws {
         let page = GeneralSettings(monitor: monitor, fanController: controller,
                                    updates: UpdateController(bundle: Bundle(for: Self.self)))

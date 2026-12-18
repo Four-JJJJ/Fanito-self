@@ -8,6 +8,20 @@ final class SystemCounterTests: XCTestCase {
         sampler.checkHostReferences()
     }
 
+    func testDiskRateDistinguishesIdleFromMissingDirection() {
+        var counters = SystemSampler.DiskCounters()
+        let services: [UInt64: UInt32] = [1: 10]
+        let baseline = counters.sample(services, at: 1) { _ in ["Bytes (Read)": 20, "Bytes (Write)": 40] }
+        XCTAssertFalse(baseline.hasReadRate || baseline.hasWriteRate)
+        let idle = counters.sample(services, at: 2) { _ in ["Bytes (Read)": 20] }
+        XCTAssertTrue(idle.hasReadRate)
+        XCTAssertEqual(idle.readBytesPerSecond, 0)
+        XCTAssertFalse(idle.hasWriteRate)
+        let recovered = counters.sample(services, at: 3) { _ in ["Bytes (Write)": 50] }
+        XCTAssertTrue(recovered.hasWriteRate)
+        XCTAssertEqual(recovered.writeBytesPerSecond, 5)
+    }
+
     func testDiskRecoveryUsesLastValidReadingOfEachDevice() {
         var counters = SystemSampler.DiskCounters()
         var services: [UInt64: UInt32] = [1: 10, 2: 20]

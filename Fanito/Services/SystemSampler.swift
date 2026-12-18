@@ -141,10 +141,10 @@ actor SystemSampler {
         private struct Counter {
             var previous: (bytes: UInt64, uptime: TimeInterval)?
 
-            mutating func rate(_ bytes: UInt64?, at uptime: TimeInterval) -> Double {
-                guard let bytes else { return 0 }
+            mutating func rate(_ bytes: UInt64?, at uptime: TimeInterval) -> Double? {
+                guard let bytes else { return nil }
                 defer { previous = (bytes, uptime) }
-                guard let previous, bytes >= previous.bytes, uptime > previous.uptime else { return 0 }
+                guard let previous, bytes >= previous.bytes, uptime > previous.uptime else { return nil }
                 return Double(bytes - previous.bytes) / (uptime - previous.uptime)
             }
         }
@@ -165,8 +165,14 @@ actor SystemSampler {
                 var counters = devices[id] ?? (read: Counter(), write: Counter())
                 let read = (values["Bytes (Read)"] as? NSNumber)?.uint64Value
                 let write = (values["Bytes (Write)"] as? NSNumber)?.uint64Value
-                activity.readBytesPerSecond += counters.read.rate(read, at: uptime)
-                activity.writeBytesPerSecond += counters.write.rate(write, at: uptime)
+                if let rate = counters.read.rate(read, at: uptime) {
+                    activity.readBytesPerSecond += rate
+                    activity.hasReadRate = true
+                }
+                if let rate = counters.write.rate(write, at: uptime) {
+                    activity.writeBytesPerSecond += rate
+                    activity.hasWriteRate = true
+                }
                 devices[id] = counters
             }
             return activity

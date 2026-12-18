@@ -6,6 +6,7 @@ enum PreferenceKey {
     static let fontFamily = "fontFamily"
     static let menuBarValue = "menuBarValue"
     static let menuBarStyle = "menuBarStyle"
+    static let menuBarOrder = "menuBarOrder"
     static let menuBarFanValue = "menuBarFanValue"
     static let showDockIcon = "showDockIcon"
     static let launchAtLogin = "launchAtLogin"
@@ -62,38 +63,6 @@ nonisolated enum TemperatureUnit: String, CaseIterable {
     }
 
     func rounded(_ celsius: Double) -> Int { Int(display(celsius).rounded()) }
-}
-
-/// 菜单栏风扇图标后面跟的数值：三选一
-enum MenuBarValue: String, CaseIterable, Identifiable {
-    case fanSpeed, power, temperature
-
-    var id: String { rawValue }
-
-    func title(language: AppLanguage) -> String {
-        let key: String = switch self {
-        case .fanSpeed: "Fan speed"
-        case .power: "Power draw"
-        case .temperature: "Temperature"
-        }
-        return FanitoLocalization.string(key, language: language)
-    }
-}
-
-enum MenuBarDisplayStyle: String, CaseIterable {
-    case iconValue, graphValue, value
-
-    var showsIcon: Bool { self == .iconValue }
-    var showsGraph: Bool { self == .graphValue }
-
-    func title(language: AppLanguage) -> String {
-        let key: String = switch self {
-        case .iconValue: "Icon + value"
-        case .graphValue: "Graph + value"
-        case .value: "Value only"
-        }
-        return FanitoLocalization.string(key, language: language)
-    }
 }
 
 /// 显示转速时取哪台风扇的

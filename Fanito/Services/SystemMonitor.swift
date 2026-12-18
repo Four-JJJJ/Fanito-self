@@ -22,7 +22,7 @@ extension SystemSampler: SystemSampling {}
 @MainActor
 final class SystemMonitor: ObservableObject {
     /// 最新一次采样。面板和设置都关着时照常更新，但不通知界面，关着的面板就不跟着每次采样重绘
-    private(set) var snapshot = SystemSnapshot() {
+    private(set) var snapshot = SystemSnapshot(didSampleCPU: false) {
         willSet { if showsLiveData { objectWillChange.send() } }
     }
     let feed = SystemSampleFeed()
@@ -70,7 +70,7 @@ final class SystemMonitor: ObservableObject {
     private var thermalSavedAt = Date()
     private var savingRevision: UInt64?
     private var observers: [NSObjectProtocol] = []
-    private var menuValue: MenuBarValue = .fanSpeed
+    private lazy var menu = MenuBarPreferences(defaults)
     private var visibleBlocks: Set<SystemBlockID> = []
     private var keepsThermalHistory = true
     private var alertsEnabled = false
@@ -166,7 +166,7 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func reloadPreferences() {
-        menuValue = defaults.string(forKey: PreferenceKey.menuBarValue).flatMap(MenuBarValue.init) ?? .fanSpeed
+        menu = MenuBarPreferences(defaults)
         visibleBlocks = Set(SystemBlockID.allCases.filter {
             defaults.object(forKey: $0.visibilityPreference) as? Bool ?? true
         })
@@ -180,17 +180,17 @@ final class SystemMonitor: ObservableObject {
         func visible(_ block: SystemBlockID) -> Bool { isPanelVisible && visibleBlocks.contains(block) }
         return SamplingDemand(
             // 面板关着也照常采，区块被隐藏时才不采：打开时 CPU 第一笔才是当下的占用，GPU 也有最近一分钟的历史
-            cpu: visibleBlocks.contains(.cpu) || settings || alertsEnabled,
-            memory: visibleBlocks.contains(.memory) || settings || alertsEnabled,
-            gpu: visibleBlocks.contains(.gpu),
+            cpu: visibleBlocks.contains(.cpu) || menu.enabled.contains(.cpu) || settings || alertsEnabled,
+            memory: visibleBlocks.contains(.memory) || menu.enabled.contains(.memory) || settings || alertsEnabled,
+            gpu: visibleBlocks.contains(.gpu) || menu.enabled.contains(.gpu) || settings,
             network: true,
             disk: true,
-            volume: visible(.storage) || settings || alertsEnabled,
-            power: visible(.power) || menuValue == .power,
+            volume: visible(.storage) || menu.enabled.contains(.storage) || settings || alertsEnabled,
+            power: visible(.power) || menu.enabled.contains(.power) || settings,
             ssd: keepsThermalHistory || settings || control.needsLiveSSDTemperature,
-            chip: keepsThermalHistory || menuValue == .temperature || alertsEnabled || isLive
+            chip: keepsThermalHistory || menu.enabled.contains(.temperature) || alertsEnabled || isLive
                 || control.needsLiveChipTemperature,
-            fans: keepsThermalHistory || menuValue == .fanSpeed || isLive || control.needsFanControlState
+            fans: keepsThermalHistory || menu.enabled.contains(.fanSpeed) || menu.showsFan || isLive || control.needsFanControlState
         )
     }
 
@@ -316,7 +316,7 @@ final class SystemMonitor: ObservableObject {
         }
         let read = Read()
         if controlOnly { controlRead = read } else { regularRead = read }
-        let livePower = menuValue != .fanSpeed || alertMonitor.needsTemperatureRefresh
+        let livePower = menu.enabled.contains(.power) || menu.enabled.contains(.temperature) || alertMonitor.needsTemperatureRefresh
         let recheckVolume = !controlOnly && alertMonitor.needsVolumeRefresh
         let demand = demandForRead(controlOnly: controlOnly, afterWake: afterWake)
         let started = ProcessInfo.processInfo.systemUptime
