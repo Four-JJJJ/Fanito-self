@@ -34,6 +34,13 @@
 
 在本项目里，开 worktree、在 worktree 里提交、合并回 master、清理这几步已经获得授权，验收通过后一口气做完再汇报。推送不在授权范围内，仍然等明确指示。
 
+### 外部 PR
+
+- 绝不在外部 PR 上点「Approve and run」。发版 Runner 所在的 Mac mini 钥匙串里有签名证书、公证凭据和 Sparkle 私钥，PR 自带的工作流一旦获准，就会在那台机器上运行并能导出它们。Fanito 没有 PR 检查，不存在需要批准的正常情况。
+- 构建前先读完 diff，重点看 `.github/`、`Fanito.xcodeproj/project.pbxproj`（有没有新增构建脚本）、`Package.resolved`（依赖有没有换源）、`scripts/` 和 `FanitoHelper/`。
+- 拉进 worktree 验收：`git worktree add --detach ../Fanito-worktrees/pr-<编号> master`，进去后 `gh pr checkout <编号> -b pr-<编号>`，再按「构建与验证」跑完。
+- 在 GitHub 上用「Rebase and merge」合并，保持线性历史和作者署名。合并等于推送，每次都要等用户明确同意。合并后在主 checkout 执行 `git pull --ff-only`，再按上面第 4、5 步换回构建并清理，本地分支用 `git branch -D pr-<编号>` 删除。
+
 ## 构建与验证
 
 - 每次新增关键功能或修复 Bug 时，根据回归风险和现有测试覆盖情况判断是否需要补测。需要时同步新增或完善单元测试，验证关键行为或复现原问题。已有测试足够或新增用例没有实际验证价值时，可以不加，不为凑覆盖率写测试。
