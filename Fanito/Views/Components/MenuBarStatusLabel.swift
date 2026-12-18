@@ -8,6 +8,7 @@ final class MenuBarStatusLabel {
     private var subscriptions: Set<AnyCancellable> = []
     private var items: [MenuBarStrip.Item] = []
     private var layoutInfo = MenuBarLayout()
+    private var steady = MenuBarSteadyReadings()
 
     private struct Preferences: Equatable {
         let menu = MenuBarPreferences()
@@ -48,7 +49,8 @@ final class MenuBarStatusLabel {
     }
 
     private func refresh() {
-        let next = MenuBarStrip.Item.visible(preferences.menu, monitor: monitor)
+        let next = MenuBarStrip.Item.visible(preferences.menu, monitor: monitor,
+                                            snapshot: steady.stabilized(monitor.snapshot))
         let previous = items
         items = next
         // 改按钮图片会重画所有屏幕的菜单栏副本。仅转速或网速动画变化时只调图层。
@@ -95,6 +97,8 @@ final class MenuBarStrip: NSImageView {
         let graphic: Graphic?
         let text: String
         var networkRate: Double?
+        /// 排版时按这个位数留宽并右对齐，9% 和 10% 的宽度相同。
+        var reservedDigits: Int? = nil
     }
 
     struct Item: Equatable {
@@ -106,24 +110,26 @@ final class MenuBarStrip: NSImageView {
         let fontFamily = FanitoFont.family
         let fanTurnsPerSecond: Double?
 
-        static func visible(_ settings: MenuBarPreferences, monitor: SystemMonitor) -> [Item] {
+        /// `snapshot` 传入菜单栏稳定后的读数；默认取 monitor 当前快照，供预览和测试使用。
+        static func visible(_ settings: MenuBarPreferences, monitor: SystemMonitor,
+                            snapshot: SystemSnapshot? = nil) -> [Item] {
             let visible = settings.visible
             return (visible.isEmpty ? [.fanSpeed] : visible).map { metric in
                 Item(metric, style: settings.style(for: metric), fanValue: settings.fan,
-                     monitor: monitor, language: FanitoLocalization.currentLanguage, settings: settings)
+                     monitor: monitor, language: FanitoLocalization.currentLanguage, settings: settings, snapshot: snapshot)
             }
         }
 
         init(
             _ shown: MenuBarValue, style: MenuBarDisplayStyle, fanValue: MenuBarFanValue,
             monitor: SystemMonitor, language: AppLanguage, temperatureUnit: TemperatureUnit = .current,
-            settings: MenuBarPreferences? = nil, preview: Bool = false
+            settings: MenuBarPreferences? = nil, preview: Bool = false, snapshot: SystemSnapshot? = nil
         ) {
             metric = shown
             stacked = shown == .network && style == .stacked
             self.language = language
             name = shown.title(language: language)
-            let snapshot = monitor.snapshot
+            let snapshot = snapshot ?? monitor.snapshot
             let rpm = fanValue.rpm(of: snapshot.power.fans)
             let fanOnly = !preview && settings?.enabled.isEmpty == true
             if fanOnly {
@@ -159,6 +165,13 @@ final class MenuBarStrip: NSImageView {
             let useFan = metric == .fanSpeed || (metric == .temperature && settings?.enabled.contains(.fanSpeed) != true)
             var graphic: Graphic? = style == .iconValue ? (useFan ? .fan : .symbol(metric.symbol)) : nil
             var text = "—"
+            // 转速四位、温度 / 功耗 / 占用两位，数字右对齐并按这个位数留宽。
+            var reservedDigits: Int? = switch metric {
+            case .fanSpeed: 4
+            case .temperature, .power, .cpu, .gpu: 2
+            case .memory, .storage: nil
+            case .network, .disk: nil
+            }
             switch metric {
             case .fanSpeed, .power, .temperature:
                 if style == .graphValue { graphic = .graph(history()) }
@@ -189,6 +202,7 @@ final class MenuBarStrip: NSImageView {
                 let used = ram ? Int64(clamping: memory.usedBytes) : volume?.usedBytes ?? 0
                 let fraction = Double(used) / Double(total)
                 let mode = ram ? settings?.memory ?? .used : settings?.storage ?? .available
+                if mode == .percent { reservedDigits = 2 }
                 text = mode == .percent ? PanelFormat.percent(fraction * 100)
                     : PanelFormat.capacity(mode == .available ? total - used : used, style: ram ? .memory : .file)
                 if style == .graphValue { graphic = ram ? .memory(fraction) : .ring(fraction) }
@@ -216,7 +230,7 @@ final class MenuBarStrip: NSImageView {
                 if style == .stacked { rates.reverse() } // 上行在上，读屏顺序与界面一致。
                 return rates
             }
-            return [Part(graphic: graphic, text: text)]
+            return [Part(graphic: graphic, text: text, reservedDigits: reservedDigits)]
         }
 
         private static let graphPointCount = 18
@@ -342,7 +356,6 @@ private struct MenuBarLayout {
         if items.contains(where: \.stacked) { size.height = 22 }
         let inset = (size.height - 16) / 2
         let font = NSFont.fanitoDigits(ofSize: 12, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
         let unitFont = NSFont.fanitoDigits(ofSize: 11, weight: .medium)
         for (index, item) in items.enumerated() {
             if index > 0 { size.width += 14 }
@@ -368,20 +381,42 @@ private struct MenuBarLayout {
                 }
                 let rect = NSRect(x: size.width, y: inset, width: width, height: 16)
                 size.width += width
-                let string = NSMutableAttributedString(string: part.text, attributes: attributes)
-                if let separator = part.text.lastIndex(of: " ") {
-                    string.addAttribute(.font, value: unitFont, range: NSRange(separator..., in: part.text))
-                }
+                let string = Self.reading(part.text, font: font, unitFont: unitFont)
                 let measured = string.size()
                 if width > 0 && string.length > 0 { size.width += 4 }
-                let origin = NSPoint(x: size.width, y: floor((size.height - measured.height) / 2))
                 // 为速率留出常见位数，KB/s 与 MB/s 切换时不挤动相邻图标。
                 let minimum: CGFloat = item.metric == .network || item.metric == .disk ? 58 : 0
-                size.width += max(ceil(measured.width), minimum)
+                // 占用、温度、功耗和转速按常见位数留宽并右对齐，9% 和 10% 的宽度相同，单位不左右移。
+                var reserved: CGFloat = 0
+                if let digits = part.reservedDigits {
+                    let template = Self.reading(Self.template(part.text, digits: digits), font: font, unitFont: unitFont)
+                    reserved = ceil(template.size().width)
+                }
+                let textWidth = max(ceil(measured.width), minimum, reserved)
+                let origin = NSPoint(x: size.width + reserved - min(reserved, ceil(measured.width)),
+                                     y: floor((size.height - measured.height) / 2))
+                size.width += textWidth
                 runs.append(Run(graphic: part.graphic, rect: rect, string: string, origin: origin))
             }
             ranges.append(start..<size.width)
         }
+    }
+
+    /// 单位（最后一个空格起）用小一号字体。
+    private static func reading(_ text: String, font: NSFont, unitFont: NSFont) -> NSAttributedString {
+        let string = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black])
+        if let separator = text.lastIndex(of: " ") {
+            string.addAttribute(.font, value: unitFont, range: NSRange(separator..., in: text))
+        }
+        return string
+    }
+
+    /// 把开头的数字换成 `digits` 个 0，用来给常见位数留宽。
+    private static func template(_ text: String, digits: Int) -> String {
+        let end = text.firstIndex { !$0.isNumber && $0 != "." } ?? text.endIndex
+        let shown = text[..<end].filter(\.isNumber).count
+        guard shown < digits else { return text }
+        return String(repeating: "0", count: digits) + text[end...]
     }
 
     private mutating func appendStacked(_ item: MenuBarStrip.Item, index: Int) {
