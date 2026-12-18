@@ -277,6 +277,10 @@ final class FanHardwareDriver {
         let encoded: FanitoSMCValue
     }
 
+    /// 读回的目标和写入差多少以内算 SMC 收下，确认和保护共用。目标都是整转，
+    /// 不到一转的容差容得下浮点误差，又不会把异步生效前差一转的旧目标当成新的。
+    static let targetTolerance: Float = 0.25
+
     private var capabilities: [String: KeyCapability] = [:]
     private var mode: ModeControl?
     private var owned = Set<Int>()
@@ -387,6 +391,8 @@ final class FanHardwareDriver {
             value.bytes.1 = UInt8(truncatingIfNeeded: raw)
             rpm = Float(raw) / 4
         } else {
+            // M5 Pro 存目标时会量化，带小数的转速读回对不上；只写范围内的整转
+            rpm = min(max(rpm.rounded(), low.rounded(.up)), high.rounded(.down))
             withUnsafeMutableBytes(of: &value.bytes) { $0.storeBytes(of: rpm, as: Float.self) }
         }
         return Target(index: index, rpm: rpm, encoded: value)
@@ -453,12 +459,21 @@ final class FanHardwareDriver {
                 let mode = try readMode(path, index: index, stage: "mode")
                 confirmedModes[index] = mode
                 confirmedTargets[index] = rpm
-                if actual.data_type != target.encoded.data_type || rpm != target.rpm { mismatch = key }
+                if actual.data_type != target.encoded.data_type || abs(rpm - target.rpm) > Self.targetTolerance {
+                    mismatch = key
+                }
                 if mode != 1 { mismatch = path.key(index) }
             }
             try checkControl()
             guard let mismatch else { return }
-            guard clock.now() < deadline else { throw FanHardwareError.invalidValue(mismatch) }
+            guard clock.now() < deadline else {
+                // 留下写入和读回的原值，新芯片存目标的方式不同时能直接对照
+                let detail = batch.map {
+                    "F\($0.index) wrote \($0.rpm) read \(confirmedTargets[$0.index] ?? .nan) mode \(confirmedModes[$0.index] ?? -1)"
+                }.joined(separator: "; ")
+                Self.log.error("\(mismatch, privacy: .public) not confirmed: \(detail, privacy: .public)")
+                throw FanHardwareError.invalidValue(mismatch)
+            }
             clock.sleep(unlockTiming.pollInterval)
         }
     }

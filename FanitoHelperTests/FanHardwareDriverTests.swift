@@ -386,9 +386,41 @@ final class FanHardwareDriverTests: XCTestCase {
 
     func testFloatTargetIsEncodedNativeEndianAndClamped() throws {
         let smc = silicon(forceTest: false)
-        try makeDriver(smc).setTargets([0: 3000.5, 1: 100])
-        XCTAssertEqual(smc.bytes("F0Tg"), withUnsafeBytes(of: Float(3000.5)) { Array($0) })
+        try makeDriver(smc).setTargets([0: 3000.4, 1: 100])
+        XCTAssertEqual(smc.bytes("F0Tg"), withUnsafeBytes(of: Float(3000)) { Array($0) }, "浮点目标只写整转")
         XCTAssertEqual(smc.float("F1Tg"), 1300, "低于最小值要抬到 Mn")
+    }
+
+    /// issue #2：M5 Pro 没有 Ftst、用小写模式键，存目标时会量化；百分比算出带小数的转速时不能读回对不上就回滚。
+    func testFractionalTargetOnQuantizingSMCIsConfirmed() {
+        let fans = [FakeSMC.Fan(minimum: 2_000, maximum: 8_400), FakeSMC.Fan(minimum: 2_000, maximum: 9_072)]
+        let smc = FakeSMC.appleSilicon(fans: fans, clock: clock, forceTest: false, modeFormat: "F%dmd")
+        smc.storesTarget = { $0.rounded(.down) }
+        let driver = makeDriver(smc)
+        // 37%：风扇 1 跨度 7072，算出 4616.64
+        XCTAssertNoThrow(try driver.setTargets([0: 4_368, 1: 4_616.64]))
+        XCTAssertEqual(smc.float("F1Tg"), 4_617)
+        XCTAssertEqual(driver.confirmedTargets, [0: 4_368, 1: 4_617])
+        XCTAssertEqual(driver.confirmedModes, [0: 1, 1: 1])
+    }
+
+    /// SMC 换算后读回带一点浮点误差也算收下，回执报读回的值。
+    func testTargetReadBackWithFloatNoiseIsConfirmed() {
+        let smc = silicon(forceTest: false)
+        smc.storesTarget = { $0 - 0.125 }
+        let driver = makeDriver(smc)
+        XCTAssertNoThrow(try driver.setTargets(targets))
+        XCTAssertEqual(driver.confirmedTargets, [0: 2_999.875, 1: 3_199.875])
+    }
+
+    /// 曲线连续调速常常只差一转；新目标还没生效时不能把旧值当成已确认，否则保护拿旧值当基准，生效后误判目标被改。
+    func testDelayedTargetOneRPMAwayIsNotConfirmedEarly() throws {
+        let smc = silicon(forceTest: false)
+        let driver = makeDriver(smc)
+        try driver.setTargets(targets)
+        smc.writeDelay["F1Tg"] = 0.6
+        try driver.setTargets([0: 3_000, 1: 3_201])
+        XCTAssertEqual(driver.confirmedTargets, [0: 3_000, 1: 3_201])
     }
 
     // MARK: 模式键探测

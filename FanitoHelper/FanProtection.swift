@@ -69,7 +69,7 @@ final class FanProtection: Sendable {
             guard let mode = reading.mode else { return .dataLost }
             guard mode == 1 else { return .unlocked }
             guard let accepted = reading.target else { return .dataLost }
-            guard abs(accepted - target) <= 0.25 else { return .targetRejected }
+            guard abs(accepted - target) <= FanHardwareDriver.targetTolerance else { return .targetRejected }
             guard let actual = reading.actual else { return .dataLost }
             guard target > 0 else { return actual == 0 ? .stopped : .transition }
             guard now >= checkingFrom else { return .transition }

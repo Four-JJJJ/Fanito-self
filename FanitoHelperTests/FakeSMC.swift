@@ -57,6 +57,8 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
     var ignoresManualWrites = false
     /// 写 0 到模式键后多久读回 3（macOS 接管）；nil 表示一直是 0。
     var handsBackToSystemAfter: TimeInterval?
+    /// 有的芯片存 `flt ` 目标转速时会换算、量化（M5 Pro 上带小数的目标读回对不上）；nil 表示原样存。
+    var storesTarget: ((Float) -> Float)?
 
     private var forceTestSetAt: TimeInterval?
 
@@ -119,7 +121,12 @@ final class FakeSMC: SMCKeyStore, @unchecked Sendable {
         } else if isModeKey(name) {
             writeMode(name, incoming)
         } else {
-            schedule(name, incoming) { [self] in store(name, incoming) }
+            var stored = incoming
+            if let storesTarget, name.hasSuffix("Tg"), incoming.count == 4 {
+                let rpm = storesTarget(incoming.withUnsafeBytes { $0.loadUnaligned(as: Float.self) })
+                stored = withUnsafeBytes(of: rpm) { Array($0) }
+            }
+            schedule(name, incoming) { [self] in store(name, stored) }
         }
     }
 

@@ -75,10 +75,11 @@ final class SensorFixtureHelperTests: XCTestCase {
             XCTAssertEqual(receipt.requestID, request.requestID)
             XCTAssertEqual(receipt.phase, .controlled)
             XCTAssertFalse(receipt.rollbackFailed)
+            // 浮点风扇按整转写入，和请求最多差半转
             for (index, rpm) in targets {
                 XCTAssertEqual(receipt.modes[index], 1)
-                XCTAssertEqual(try XCTUnwrap(receipt.targets[index]), rpm, accuracy: 0.25)
-                XCTAssertEqual(smc.float("F\(index)Tg"), rpm, accuracy: 0.25)
+                XCTAssertEqual(try XCTUnwrap(receipt.targets[index]), rpm, accuracy: 0.5)
+                XCTAssertEqual(smc.float("F\(index)Tg"), rpm, accuracy: 0.5)
             }
             let release = ControlRequest(lease: hello.lease, generation: hello.generation, sequence: 2)
             XCTAssertEqual(try Peer.call(release, session.release).phase, .released)
