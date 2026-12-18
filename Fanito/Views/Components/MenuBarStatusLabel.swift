@@ -472,7 +472,7 @@ private struct MenuBarLayout {
                     let step = rect.width / CGFloat(max(1, points.count))
                     NSColor.black.setFill()
                     for (i, point) in points.enumerated() {
-                        let bar = NSRect(x: rect.minX + CGFloat(i) * step, y: 2, width: step * 0.75,
+                        let bar = NSRect(x: rect.minX + CGFloat(i) * step, y: rect.minY + 2, width: step * 0.75,
                                          height: max(1, point * 0.12))
                         NSBezierPath(roundedRect: bar, xRadius: 0.6, yRadius: 0.6).fill()
                     }
